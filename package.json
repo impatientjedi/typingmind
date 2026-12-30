@@ -1,6 +1,7 @@
 {
   "scripts": {
-    "start": "http-server ./src/ -p 3000"
+    "start": "http-server ./src/ -p 3000",
+    "test": "node --test tests/*.test.mjs"
   },
   "name": "typingmind",
   "version": "1.0.0",
@@ -10,5 +11,18 @@
   "license": "N/A",
   "devDependencies": {
     "http-server": "^14.1.1"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudfront": "3.1199.0",
+    "@aws-sdk/client-ec2": "3.1199.0",
+    "@aws-sdk/client-iam": "3.1199.0",
+    "@aws-sdk/client-lambda": "3.1199.0",
+    "@aws-sdk/client-organizations": "3.1199.0",
+    "@aws-sdk/client-rds": "3.1199.0",
+    "@aws-sdk/client-resource-explorer-2": "3.1199.0",
+    "@aws-sdk/client-route-53": "3.1199.0",
+    "@aws-sdk/client-s3": "3.1199.0",
+    "@aws-sdk/client-sts": "3.1199.0",
+    "@vercel/oidc-aws-credentials-provider": "4.0.9"
   }
 }

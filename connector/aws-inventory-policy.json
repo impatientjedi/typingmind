@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InventoryOnly",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity",
+        "ec2:DescribeRegions",
+        "ec2:DescribeInstances",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeVpcs",
+        "resource-explorer-2:ListIndexes",
+        "resource-explorer-2:Search",
+        "resource-explorer-2:GetView",
+        "resource-explorer-2:GetDefaultView",
+        "s3:ListAllMyBuckets",
+        "route53:ListHostedZones",
+        "lambda:ListFunctions",
+        "rds:DescribeDBInstances",
+        "cloudfront:ListDistributions",
+        "organizations:ListAccounts",
+        "iam:ListUsers",
+        "iam:ListRoles"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

@@ -1,3 +1,2 @@
-import { createHandler } from '../connector/github.mjs';
-
-export default { fetch: createHandler('connect') };
+import { createRouter } from '../connector/router.mjs';
+export default { fetch: createRouter('connect') };
