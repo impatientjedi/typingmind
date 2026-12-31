@@ -14,9 +14,9 @@ function memory(){const map=new Map();return {map,async create(r){map.set(r.id,{
 const rpc=(name,args)=>({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
 const req=(b,token=env.MCP_AUTH_TOKEN)=>new Request(host+'/mcp-connect',{method:'POST',headers:{authorization:'Bearer '+token,origin:host,'content-type':'application/json'},body:JSON.stringify({url:'https://brilliantmcp.com',options:{method:'POST',headers:{'X-BD-Site-URL':site,'X-Api-Key':key},body:JSON.stringify(b)}})});
 const owner=(b,token=env.MCP_APPROVAL_OWNER_TOKEN)=>new Request(host+'/api/aws-approval',{method:'POST',headers:{authorization:'Bearer '+token,origin:host,'content-type':'application/json'},body:JSON.stringify(b)});
-test('all 170 pinned direct REST operations discoverable in 38 resource groups; failure closed on unknown fields',()=>{
- assert.equal(bdOperations.length,170);assert.equal(bdGroupTools.length,38);
- assert.equal(new Set(bdGroupTools.flatMap(t=>t.inputSchema.properties.operation.enum)).size,170);
+test('all baseline and reference REST operations discoverable in resource groups; failure closed on unknown fields',()=>{
+ assert.ok(bdOperations.length>500);assert.ok(bdGroupTools.length>80);
+ assert.equal(new Set(bdGroupTools.flatMap(t=>t.inputSchema.properties.operation.enum)).size,bdOperations.length);
  assert.throws(()=>bdPlan(site,'deleteUser',{user_id:1,url:'https://evil.example'},env));
  assert.throws(()=>bdPlan('https://unregistered.example','deleteUser',{user_id:1},env));
  assert.throws(()=>bdPlan(site,'deleteUser',{},env));
@@ -24,7 +24,7 @@ test('all 170 pinned direct REST operations discoverable in 38 resource groups; 
 });
 test('POST, PUT and DELETE proposals never send upstream and all fields and key are encrypted',async()=>{
  const ledger=memory();let calls=0;const h=createBDHandler(env,async()=>{calls++;throw Error()},()=>ledger);
- for(const [group,operation,args] of [['list_professions','createTopCategory',{name:'verification fixture',filename:'verification-fixture'}],['user','updateUser',{user_id:1,company:'verification fixture'}],['user','deleteUser',{user_id:1}]]){
+ for(const [group,operation,args] of [['list_professions','createTopCategory',{name:'verification fixture',filename:'verification-fixture'}],['user','updateUser',{user_id:1,company:'verification fixture'}],['user','deleteUser',{user_id:1}],['website_design_settings','updateDesignSetting',{setting_id:1,setting_value:'verification fixture'}],['website_design_settings','applyDesignSettings',{changes:{set:[{name:'custom_1',value:'verification fixture',expect:'old'}]}}]]){
   const r=await h(req(rpc('bd_api_'+group,{operation,arguments:args})));
   const p=JSON.parse((await r.json()).result.content[0].text);assert.equal(p.state,'pending');
   const raw=JSON.stringify((await ledger.get(p.id)).record);assert.ok(!raw.includes(key)&&!raw.includes('verification fixture'));assert.equal(calls,0);

@@ -14,7 +14,7 @@ test('fails closed on missing config, denial, outage, malformed reply or Ask rea
 });
 test('AWS effects, BD owner classification and conservative customer read',()=>{
  assert.deepEqual(awsGate({operation:'CreateUser',account:'123456789012'},'propose','id','digest').categories,['live','access']);
- const p={method:'DELETE',site:'https://scooperfinder.com',operation:'deleteUser'};
+ const p={method:'DELETE',site:'https://scooperfinder.com',operation:'deleteUser',url:'https://scooperfinder.com/api/v2/user/delete'};
  assert.throws(()=>bdGate(p,'execute','id','digest'));
  assert.deepEqual(bdGate(p,'execute','id','digest',{confirmed:true,categories:['contact']}).categories,['live','delete','contact']);
  assert.deepEqual(bdReadKinds({url:'https://scooperfinder.com/api/v2/user/get',operation:'listUsers'}),['export']);
@@ -38,7 +38,7 @@ test('diagnostics distinguish configuration, auth, scope, policy, receipt and tr
 test('ordinary site metadata reads have no guarded category, customer reads do',()=>{
  for(const [operation,path] of [['verifyToken','token/verify'],['getSiteInfo','site_info/get'],['listWidgets','data_widgets/get']])assert.deepEqual(bdReadKinds({operation,url:'https://scooperfinder.com/api/v2/'+path}),[]);
  assert.deepEqual(bdReadKinds({operation:'getUser',url:'https://scooperfinder.com/api/v2/user/get'}),['export']);
- assert.deepEqual(bdGate({method:'PUT',site:'https://scooperfinder.com',operation:'updateWidget'},'propose','id','digest').categories,['live']);
+ assert.deepEqual(bdGate({method:'PUT',site:'https://scooperfinder.com',operation:'updateWidget',url:'https://scooperfinder.com/api/v2/data_widgets/update'},'propose','id','digest').categories,['live']);
 });
 
 test('dedicated credential supports mixed-case, digit and symbol tokens longer than 24 characters',async()=>{
