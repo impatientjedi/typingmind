@@ -1,3 +1,4 @@
+import {makeEnforcer,readGate} from './enforcer.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { inventory, catalog } from './aws-inventory.mjs';
 
@@ -46,7 +47,7 @@ function validArgs(schema,args) {
     return false;
   }) && (schema.required||[]).every(k=>Object.hasOwn(args,k));
 }
-export function createAWSHandler(route,env=process.env,run=inventory) {
+export function createAWSHandler(route,env=process.env,run=inventory,gate=makeEnforcer(env)) {
   return async req=>{
     if(!allowedHost(req,env))return fail(403,'AWS connector unavailable on this deployment.');
     if(!auth(req,env))return fail(401,'Invalid connector token.');
@@ -75,6 +76,7 @@ export function createAWSHandler(route,env=process.env,run=inventory) {
     const args=params?.arguments??{};
     if(!tool||!validArgs(tool.inputSchema,args))return rpcError(id,-32602,'Unknown tool or invalid arguments.');
     if(!/^arn:aws:iam::\d{12}:role\/[\w+=,.@/-]+$/.test(env.MCP_AWS_ROLE_ARN||''))return fail(503,'Configure the dedicated AWS read-only role.');
+    try{await gate(readGate('aws',env.MCP_AWS_ROLE_ARN.split(':')[4],tool.name));}catch{return rpc(id,{isError:true,content:[{type:'text',text:'Enforcer blocked this read or its policy is unavailable. No AWS request made.'}]});}
     try{
       const data=await run(tool.name,args,env,req.signal);
       const content=JSON.stringify(data);

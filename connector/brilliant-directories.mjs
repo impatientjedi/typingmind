@@ -1,3 +1,4 @@
+import {makeEnforcer,readGate,bdReadKinds} from './enforcer.mjs';
 import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest} from './bd-rest.mjs';
 import {bdService,bdEnabled} from './bd-approval.mjs';
 import {s3Ledger} from './aws-approval.mjs';
@@ -75,7 +76,7 @@ async function readBounded(res){
   for await(const chunk of res.body){n+=chunk.byteLength;if(n>1024*1024)throw Error();chunks.push(chunk);}
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger){
+export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger,gate=makeEnforcer(env)){
   return async req=>{
     if(!allows(req,env))return fail(403,'Brilliant Directories is available only on the production connector.');
     if(!auth(req,env))return fail(401,'Invalid connector token.');
@@ -91,7 +92,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
     const site=canonical(headers.get('x-bd-site-url')), key=headers.get('x-api-key');
     const sites=(env.MCP_BD_SITES||'').split(',').map(v=>canonical(v.trim())).filter(Boolean);
     if(!site||!sites.includes(site))return fail(403,'Directory is not registered. Check X-BD-Site-URL and MCP_BD_SITES.');
-    if(!key||! /^[\x21-\x7e]{16,500}$/.test(key)||key===env.MCP_AUTH_TOKEN||key===env.MCP_GITHUB_TOKEN||key===env.MCP_APPROVAL_OWNER_TOKEN)
+    if(!key||! /^[\x21-\x7e]{16,500}$/.test(key)||key===env.MCP_AUTH_TOKEN||key===env.MCP_GITHUB_TOKEN||key===env.MCP_APPROVAL_OWNER_TOKEN||key===env.CONNECTOR_ENFORCER_TOKEN)
       return fail(401,'Provide a valid Brilliant Directories API key in X-Api-Key.');
     if(!object(rpcBody)||rpcBody.jsonrpc!=='2.0')return fail(400,'Invalid MCP request.');
     const {id,method,params}=rpcBody;
@@ -120,8 +121,8 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
         if(bdGroupTools.some(t=>t.name===params?.name)){
           if(!object(a)||Object.keys(a).length!==2||!bdGroupMatches(params.name,a.operation)||JSON.stringify(a).includes(key))return invalid(id,-32602,'Invalid resource operation or parameters.');
           const p=bdPlan(site,a.operation,a.arguments,env);
-          if(p.method==='GET')return respond(await bdRequest(p,key,req.signal,send));
-          return respond(await bdService(env,makeLedger(env)).propose(site,a.operation,a.arguments,key));
+          if(p.method==='GET'){await gate(readGate('bd',new URL(site).hostname,p.operation,bdReadKinds(p)));return respond(await bdRequest(p,key,req.signal,send));}
+          return respond(await bdService(env,makeLedger(env),undefined,Date.now,gate).propose(site,a.operation,a.arguments,key));
         }
       }catch{return resultError(id,'Brilliant Directories operation rejected or unavailable. No unapproved mutation was performed.');}
     }
@@ -134,6 +135,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
       if(args.page)url.searchParams.set('page',args.page);
     }
     try{
+      await gate(readGate('bd',new URL(site).hostname,tool.name,tool.name==='bd_list_members'?['export']:[]));
       // Site URL is owner-allowlisted; no redirects, no browser auth, no arbitrary method or path.
       const res=await send(url.href,{method:'GET',headers:{'X-Api-Key':key,accept:'application/json'},redirect:'error',signal:AbortSignal.any([req.signal,AbortSignal.timeout(15000)])});
       if(!res.ok){

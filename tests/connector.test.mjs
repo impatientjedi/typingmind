@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHandler} from '../connector/github.mjs';
+import {createHandler as originalHandler} from '../connector/github.mjs';
+const allowGate=async()=>{};
+const createHandler=(route,env,send)=>originalHandler(route,env,send,allowGate);
+
 
 const host='https://typingmind-standalone.vercel.app';
 const github='https://api.githubcopilot.com/mcp/';
@@ -84,4 +87,11 @@ test('malformed or large replies, failures and upstream errors stay private',asy
     assert.equal(r.status,502);
     assert.doesNotMatch(await r.text(),/mock-github/);
   }
+});
+
+test('missing or denied server gate cannot reach GitHub even without a loaded skill',async()=>{
+ let calls=0;const send=async()=>{calls++;};
+ assert.equal((await originalHandler('connect',env,send)(post())).status,403);
+ assert.equal((await originalHandler('connect',env,send,async()=>{throw Error('Never')})(post())).status,403);
+ assert.equal(calls,0);
 });

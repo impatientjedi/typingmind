@@ -1,3 +1,4 @@
+import {makeEnforcer,bdGate} from './enforcer.mjs';
 import {randomUUID,randomBytes,createHash,createHmac,createCipheriv,createDecipheriv,timingSafeEqual} from 'node:crypto';
 import {bdPlan,bdRequest,allowedBD} from './bd-rest.mjs';
 const idValid=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
@@ -20,7 +21,7 @@ function open(env,r){
  return v;
 }
 function view(r,p){return {id:r.id,state:r.state,createdAt:r.createdAt,expiresAt:r.expiresAt,plan:p,digest:r.digest,decisionAt:r.decisionAt,result:r.result};}
-export function bdService(env,ledger,execute=bdRequest,now=Date.now){
+export function bdService(env,ledger,execute=bdRequest,now=Date.now,gate=makeEnforcer(env)){
  const load=async id=>{if(!bdEnabled(env)||!idValid(id))throw Error('Invalid request');const x=await ledger.get(id);if(x.record.id!==id||x.record.plan?.kind!=='bd')throw Error('Invalid request');return x;};
  return {
   async propose(site,op,args,key){
@@ -30,19 +31,23 @@ export function bdService(env,ledger,execute=bdRequest,now=Date.now){
    const id=randomUUID(),createdAt=now(),digest=hash(p),binding=fingerprint(env,site,key);
    const r={id,state:'pending',createdAt,expiresAt:createdAt+900000,plan:{kind:'bd',site,operation:op,method:p.method},digest,binding,sealed:seal(env,id,digest,{plan:p,key})};
    if(Buffer.byteLength(JSON.stringify(r))>31000)throw Error('Proposal exceeds secure ledger limit');
+   await gate(bdGate(p,'propose',id,digest));
    await ledger.create(r);return {id,state:'pending',expiresAt:r.expiresAt,plan:r.plan,approvalUrl:'https://typingmind-standalone.vercel.app/api/aws-approval?id='+id,notice:'No directory mutation performed. Open the approval page to review exact fields and approve or reject.'};
   },
   async status(id,site,key){const {record:r}=await load(id);if(r.plan.site!==site||!eq(r.binding,fingerprint(env,site,key)))throw Error('Wrong directory or credential');return {id,state:r.state==='pending'&&r.expiresAt<=now()?'expired':r.state,expiresAt:r.expiresAt,result:r.result};},
   async inspect(id){const {record:r}=await load(id);const {plan}=open(env,r);return view(r,plan);},
-  async decide(id,digest,decision,signal){
+  async decide(id,digest,decision,signal,review){
    const {record:r,etag}=await load(id);
    if(!['approve','reject'].includes(decision)||r.state!=='pending'||r.expiresAt<=now()||!eq(digest,r.digest))throw Error('Invalid decision');
    const {plan:p,key}=open(env,r);
    if(hash(bdPlan(p.site,p.operation,p.arguments,env))!==r.digest)throw Error('Catalog changed');
+   const request=decision==='approve'?bdGate(p,'execute',id,r.digest,review):null;
    const claim={...r,state:decision==='approve'?'executing':'rejected',decisionAt:now()};
    const next=await ledger.replace(claim,etag);
    if(decision==='reject')return view(claim,p);
    let finished;
+   try{await gate(request);}
+   catch{finished={...claim,state:'rejected',result:{message:'Enforcer blocked or unavailable. No BD call made.'}};await ledger.replace(finished,next);return view(finished,p);}
    try{const result=await execute(p,key,signal);finished={...claim,state:'succeeded',result};}
    catch{finished={...claim,state:'outcome_unknown',result:{message:'Directory call failed or was interrupted. Inspect the live directory before proposing a new change. No automatic retry.'}};}
    await ledger.replace(finished,next);return view(finished,p);

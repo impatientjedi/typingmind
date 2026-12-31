@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bdService} from '../connector/bd-approval.mjs';
+import {bdService as originalBDService} from '../connector/bd-approval.mjs';
 import {bdOperations,bdGroupTools,bdPlan,bdRequest} from '../connector/bd-rest.mjs';
-import {createBDHandler} from '../connector/brilliant-directories.mjs';
-import {createApprovalHandler,host} from '../connector/aws-approval.mjs';
+import {createBDHandler as originalBD} from '../connector/brilliant-directories.mjs';
+import {createApprovalHandler as originalApproval,host} from '../connector/aws-approval.mjs';
+const allowGate=async()=>{};
+const createBDHandler=(env,send,ledger)=>originalBD(env,send,ledger,allowGate);
+const createApprovalHandler=(env,ledger,execute)=>originalApproval(env,ledger,execute,allowGate);
+const bdService=(env,ledger,execute,now)=>{const svc=originalBDService(env,ledger,execute,now,allowGate);return {...svc,decide:(id,digest,decision,signal)=>svc.decide(id,digest,decision,signal,{confirmed:true,categories:[]})};};
+
 const site='https://scooperfinder.com',key='test-BD-credential-111111111111',env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'a'.repeat(64),MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_AWS_CHANGES_ENABLED:'true',MCP_BD_CHANGES_ENABLED:'true',MCP_BD_SITES:site+',https://second.example'};
 function memory(){const map=new Map();return {map,async create(r){map.set(r.id,{record:structuredClone(r),etag:'1'})},async get(id){if(!map.has(id))throw Error();return structuredClone(map.get(id));},async replace(r,etag){const prev=map.get(r.id);if(prev.etag!==etag)throw Error();const next=String(+etag+1);map.set(r.id,{record:structuredClone(r),etag:next});return next;}}}
 const rpc=(name,args)=>({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
@@ -55,4 +60,13 @@ test('GET is routed only to allowlisted HTTPS REST path and credentials redacted
  const p=bdPlan(site,'getUser',{user_id:12},env);
  const data=await bdRequest(p,key,undefined,async(url,options)=>{assert.equal(url,site+'/api/v2/user/get/12');assert.equal(options.method,'GET');assert.equal(options.redirect,'error');return new Response(JSON.stringify({status:'success',message:[{user_id:12,api_token:key,password:'not-returned',company:'Example',note:key}]}))});
  assert.equal(data.message[0].company,'Example');assert.ok(!JSON.stringify(data).includes(key));assert.ok(!JSON.stringify(data).includes('not-returned'));
+});
+
+test('BD exact approval rechecks fresh server policy before provider write',async()=>{
+ const ledger=memory();let calls=0;
+ const svc=originalBDService(env,ledger,async()=>{calls++;},Date.now,async q=>{if(q.phase==='execute')throw Error('Never');});
+ const p=await svc.propose(site,'deleteUser',{user_id:12},key),v=await svc.inspect(p.id);
+ await assert.rejects(()=>svc.decide(p.id,v.digest,'approve'));
+ assert.equal((await svc.decide(p.id,v.digest,'approve',undefined,{confirmed:true,categories:[]})).state,'rejected');
+ assert.equal(calls,0);
 });

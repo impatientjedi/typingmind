@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createAWSHandler,awsDestination} from '../connector/aws-gateway.mjs';
+import {createAWSHandler as originalAWS,awsDestination} from '../connector/aws-gateway.mjs';
 import {createRouter} from '../connector/router.mjs';
 import {catalog,inventory} from '../connector/aws-inventory.mjs';
+const allowGate=async()=>{};
+const createAWSHandler=(route,env,run)=>originalAWS(route,env,run,allowGate);
+
 const host='https://typingmind-standalone-preview.vercel.app';
 const env={VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'review/reusable-aws-mcp',VERCEL_URL:'typingmind-standalone-preview.vercel.app',MCP_AUTH_TOKEN:'mock_preview_secret_1234567',MCP_AWS_ROLE_ARN:'arn:aws:iam::123456789012:role/mcp-preview-readonly'};
 const auth='Bearer '+env.MCP_AUTH_TOKEN;

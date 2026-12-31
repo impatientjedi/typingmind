@@ -1,3 +1,4 @@
+import {makeEnforcer,readGate} from './enforcer.mjs';
 import { timingSafeEqual } from 'node:crypto';
 
 const origin = 'https://typingmind-standalone.vercel.app';
@@ -94,7 +95,7 @@ function decode(text, type, id) {
   throw Error();
 }
 
-export function createHandler(route, env = process.env, send = fetch) {
+export function createHandler(route, env = process.env, send = fetch, gate=makeEnforcer(env)) {
   return async req => {
     if (env.VERCEL_ENV !== 'production' || new URL(req.url).origin !== origin)
       return error(403,'Connector unavailable on this deployment.');
@@ -113,6 +114,7 @@ export function createHandler(route, env = process.env, send = fetch) {
     catch { return error(400,'Invalid or oversized connector request.'); }
     if (!call) return error(403,'Only approved GitHub repository reads are allowed.');
     const {rpc,protocol,session,notice} = call;
+    if(rpc.method==='tools/call')try{await gate(readGate('github',(rpc.params.arguments.owner+'/'+rpc.params.arguments.repo).toLowerCase(),rpc.params.name));}catch{return error(403,'Enforcer blocked this read or its policy is unavailable. No GitHub request made.');}
     try {
       const headers = new Headers({
         authorization:'Bearer '+env.MCP_GITHUB_TOKEN, 'content-type':'application/json',

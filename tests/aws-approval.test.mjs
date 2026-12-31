@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createChangeHandler,createApprovalHandler,service,host} from '../connector/aws-approval.mjs';
+import {createChangeHandler as originalChange,createApprovalHandler as originalApproval,service as originalService,host} from '../connector/aws-approval.mjs';
 import {plan,catalogFor} from '../connector/aws-change-catalog.mjs';
 import {policies} from '../connector/aws-change-policies.mjs';
 import {createRouter} from '../connector/router.mjs';
+const allowGate=async()=>{};
+const createChangeHandler=(kind,route,env,ledger)=>originalChange(kind,route,env,ledger,allowGate);
+const createApprovalHandler=(env,ledger,execute)=>originalApproval(env,ledger,execute,allowGate);
+const service=(env,ledger,execute,now)=>originalService(env,ledger,execute,now,allowGate);
+
 const env={VERCEL_ENV:'production',MCP_AWS_CHANGES_ENABLED:'true',MCP_AUTH_TOKEN:'a'.repeat(64),MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_AWS_OPERATIONS_ROLE_ARN:'arn:aws:iam::123456789012:role/Operations',MCP_AWS_IAM_ROLE_ARN:'arn:aws:iam::123456789012:role/IAM',MCP_APPROVAL_BUCKET:'approval-ledger',MCP_APPROVAL_LEDGER_ROLE_ARN:'arn:aws:iam::123456789012:role/Ledger'};
 const memory=()=>{const records=new Map();return {async create(r){if(records.has(r.id))throw Error();records.set(r.id,{record:structuredClone(r),etag:'1'});},async get(id){if(!records.has(id))throw Error();return structuredClone(records.get(id));},async replace(r,etag){const current=records.get(r.id);if(current.etag!==etag)throw Error();const next=String(+etag+1);records.set(r.id,{record:structuredClone(r),etag:next});return next;}}};
 const request=(url,body,token=env.MCP_AUTH_TOKEN,origin=host)=>new Request(host+url,{method:'POST',headers:{authorization:'Bearer '+token,origin,'content-type':'application/json'},body:JSON.stringify(body)});
@@ -58,4 +63,15 @@ test('router discovers both fixed destinations without running AWS',async()=>{
   const b={url:host+'/api/mcp/aws-'+kind,options:{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}};
   const r=await (await h(request('/mcp-connect',b))).json();assert.equal(r.result.tools.length,count);
  }
+});
+
+test('server gate blocks proposal and rechecks approved request without any AWS mutation',async()=>{
+ const ledger=memory();let calls=0,checks=[];
+ const gate=async request=>{checks.push(request.phase);if(request.phase==='execute')throw Error('policy changed');};
+ const svc=originalService(env,ledger,async()=>{calls++;},Date.now,gate);
+ const r=await svc.propose('operations','aws_propose_instance_power',power);
+ assert.equal((await svc.decide(r.id,r.digest,'approve')).state,'rejected');
+ assert.deepEqual(checks,['propose','execute']);assert.equal(calls,0);
+ await assert.rejects(()=>originalService(env,memory(),async()=>{calls++;},Date.now,async()=>{throw Error('unavailable')}).propose('operations','aws_propose_instance_power',power));
+ assert.equal(calls,0);
 });

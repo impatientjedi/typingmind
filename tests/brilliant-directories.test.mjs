@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBDHandler} from '../connector/brilliant-directories.mjs';
+import {createBDHandler as originalBD} from '../connector/brilliant-directories.mjs';
 import {createRouter} from '../connector/router.mjs';
+const allowGate=async()=>{};
+const createBDHandler=(env,send,ledger)=>originalBD(env,send,ledger,allowGate);
+
 const host='https://typingmind-standalone.vercel.app';
 const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'mock_private_connector_secret_12345',MCP_BD_SITES:'https://scooperfinder.com,https://second.example'};
 const key='mock_bd_key_12345678901234567890';
