@@ -1,0 +1,166 @@
+import {makeEnforcer,readGate,bdReadKinds} from './enforcer.mjs';
+import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest} from './bd-rest.mjs';
+import {bdService,bdEnabled} from './bd-approval.mjs';
+import {s3Ledger} from './aws-approval.mjs';
+import { timingSafeEqual } from 'node:crypto';
+import { parseRequest } from './aws-gateway.mjs';
+
+const origin = 'https://typingmind-standalone.vercel.app';
+export const bdDestinations = new Set(['https://brilliantmcp.com','https://brilliantmcp.com/']);
+const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const json = (status, value) => new Response(value === null ? null : JSON.stringify(value), {
+  status, headers: {'content-type':'application/json','cache-control':'private, no-store','x-content-type-options':'nosniff'}
+});
+const fail = (status,userMessage) => json(status,{userMessage});
+const rpc = (id,result) => json(200,{jsonrpc:'2.0',id,result});
+const invalid = (id,code,message) => json(200,{jsonrpc:'2.0',id,error:{code,message}});
+const resultError = (id,message) => rpc(id,{isError:true,content:[{type:'text',text:message}]});
+const protocols = new Set(['2024-11-05','2025-03-26','2025-06-18','2025-11-25']);
+function allows(req,env) {
+  return env.VERCEL_ENV==='production' && new URL(req.url).origin===origin &&
+    (!req.headers.has('origin') || req.headers.get('origin')===origin) &&
+    (!req.headers.has('sec-fetch-site') || req.headers.get('sec-fetch-site')==='same-origin');
+}
+function auth(req,env) {
+  if(!/^[\w-]{21,128}$/.test(env.MCP_AUTH_TOKEN||''))return false;
+  const a=Buffer.from('Bearer '+env.MCP_AUTH_TOKEN),b=Buffer.from(req.headers.get('authorization')||'');
+  return a.length===b.length && timingSafeEqual(a,b);
+}
+function canonical(input) {
+  if(typeof input!=='string'||!/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}\/?$/i.test(input))return null;
+  const u=new URL(input);
+  return u.origin;
+}
+const empty={type:'object',properties:{},additionalProperties:false};
+const pageSchema={type:'object',properties:{
+  limit:{type:'integer',minimum:1,maximum:25,description:'Maximum records returned (default 5).'},
+  page:{type:'string',maxLength:128,description:'Opaque next-page token returned by this tool.'}
+},additionalProperties:false};
+const rowsFields=['user_id','company','active','subscription_id','profession_id','city','state_code','country_code','filename','website'];
+const planFields=['subscription_id','subscription_name','subscription_type','monthly_amount','yearly_amount','profile_type','sub_active'];
+const categoryFields=['profession_id','name','filename','service_id','sub_categories','sub_sub_categories'];
+function pick(row,fields,key){
+  if(!object(row))return {};
+  const out={};
+  for(const field of fields){
+    const value=row[field];
+    if(typeof value==='string'&&value.length<=2000&&!value.includes(key))out[field]=value;
+    else if(typeof value==='number'||typeof value==='boolean'||value===null)out[field]=value;
+  }
+  return out;
+}
+function tree(row,key,depth=0){
+  const out=pick(row,categoryFields,key);
+  if(depth<3){
+    for(const prop of ['sub_categories','sub_sub_categories']){
+      if(Array.isArray(row?.[prop]))out[prop]=row[prop].slice(0,500).map(c=>tree(c,key,depth+1));
+    }
+  }
+  return out;
+}
+const catalog=[
+  {name:'bd_verify_connection',description:'Verify the API key for this directory; does not expose the key.',inputSchema:empty,path:'token/verify'},
+  {name:'bd_list_members',description:'List directory member business-name and location metadata only, excluding private contact and credential fields.',inputSchema:pageSchema,path:'user/get',fields:rowsFields},
+  {name:'bd_list_membership_plans',description:'List membership plan names, identifiers and published price fields.',inputSchema:pageSchema,path:'subscription_types/get',fields:planFields},
+  {name:'bd_list_categories',description:'List the top-level and nested directory categories.',inputSchema:empty,path:'list_professions/tree'}
+];
+function valid(schema,args){
+  if(!object(args))return false;
+  return Object.entries(args).every(([k,v])=>{
+    if(!Object.hasOwn(schema.properties,k))return false;
+    return k==='limit'?Number.isSafeInteger(v)&&v>=1&&v<=25:k==='page'&&typeof v==='string'&&/^[\w+=/-]{1,128}$/.test(v);
+  });
+}
+async function readBounded(res){
+  const chunks=[];let n=0;
+  for await(const chunk of res.body){n+=chunk.byteLength;if(n>1024*1024)throw Error();chunks.push(chunk);}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger,gate=makeEnforcer(env)){
+  return async req=>{
+    if(!allows(req,env))return fail(403,'Brilliant Directories is available only on the production connector.');
+    if(!auth(req,env))return fail(401,'Invalid connector token.');
+    if(req.method!=='POST')return fail(405,'POST required.');
+    if(!/^application\/json(?:;|$)/i.test(req.headers.get('content-type')||''))return fail(415,'JSON required.');
+    let body,headers,rpcBody;
+    try{
+      body=await parseRequest(req);
+      if(!bdDestinations.has(body?.url)||body.options?.method!=='POST'||typeof body.options.body!=='string')throw Error();
+      headers=new Headers(body.options.headers||{});
+      rpcBody=JSON.parse(body.options.body);
+    }catch{return fail(400,'Invalid Brilliant Directories connector request.');}
+    const site=canonical(headers.get('x-bd-site-url')), key=headers.get('x-api-key');
+    const sites=(env.MCP_BD_SITES||'').split(',').map(v=>canonical(v.trim())).filter(Boolean);
+    if(!site||!sites.includes(site))return fail(403,'Directory is not registered. Check X-BD-Site-URL and MCP_BD_SITES.');
+    if(!key||! /^[\x21-\x7e]{16,500}$/.test(key)||key===env.MCP_AUTH_TOKEN||key===env.MCP_GITHUB_TOKEN||key===env.MCP_APPROVAL_OWNER_TOKEN||key===env.CONNECTOR_ENFORCER_TOKEN)
+      return fail(401,'Provide a valid Brilliant Directories API key in X-Api-Key.');
+    if(!object(rpcBody)||rpcBody.jsonrpc!=='2.0')return fail(400,'Invalid MCP request.');
+    const {id,method,params}=rpcBody;
+    if(method==='notifications/initialized'&&!Object.hasOwn(rpcBody,'id'))return json(202,null);
+    if(!Number.isSafeInteger(id)&&!(typeof id==='string'&&/^[\w.-]{1,128}$/.test(id)))return fail(400,'Invalid MCP ID.');
+    if(method==='initialize'){
+      if(typeof params?.protocolVersion!=='string')return invalid(id,-32602,'Invalid protocol version.');
+      return rpc(id,{protocolVersion:protocols.has(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'typingmind-brilliant-directories',version:'2.0.0'}});
+    }
+    if(method==='ping')return rpc(id,{});
+    if(method==='tools/list')return rpc(id,{tools:[...catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}})),...(bdEnabled(env)?[...bdGroupTools,bdSchemaTool,bdStatusTool]:[])]});
+    if(method!=='tools/call')return invalid(id,-32601,'Method not allowed.');
+    if(bdEnabled(env)){
+      const a=params?.arguments;
+      const respond=value=>rpc(id,{content:[{type:'text',text:JSON.stringify(value)}]});
+      try{
+        if(params?.name===bdSchemaTool.name){
+          const op=object(a)&&Object.keys(a).length===1&&bdOperation(a.operation);
+          if(!op)return invalid(id,-32602,'Unknown operation.');
+          return respond(op);
+        }
+        if(params?.name===bdStatusTool.name){
+          if(!object(a)||Object.keys(a).length!==1)return invalid(id,-32602,'Invalid status request.');
+          return respond(await bdService(env,makeLedger(env)).status(a.id,site,key));
+        }
+        if(bdGroupTools.some(t=>t.name===params?.name)){
+          if(!object(a)||Object.keys(a).length!==2||!bdGroupMatches(params.name,a.operation)||JSON.stringify(a).includes(key))return invalid(id,-32602,'Invalid resource operation or parameters.');
+          const p=bdPlan(site,a.operation,a.arguments,env);
+          if(p.method==='GET'){await gate(readGate('bd',new URL(site).hostname,p.operation,bdReadKinds(p)));return respond(await bdRequest(p,key,req.signal,send));}
+          return respond(await bdService(env,makeLedger(env),undefined,Date.now,gate).propose(site,a.operation,a.arguments,key));
+        }
+      }catch{return resultError(id,'Brilliant Directories operation rejected or unavailable. No unapproved mutation was performed.');}
+    }
+    const tool=catalog.find(t=>t.name===params?.name);
+    const args=params?.arguments??{};
+    if(!tool||!valid(tool.inputSchema,args))return invalid(id,-32602,'Unknown read-only tool or invalid arguments.');
+    const url=new URL('/api/v2/'+tool.path,site);
+    if(tool.fields){
+      url.searchParams.set('limit',String(args.limit??5));
+      if(args.page)url.searchParams.set('page',args.page);
+    }
+    try{
+      await gate(readGate('bd',new URL(site).hostname,tool.name,tool.name==='bd_list_members'?['export']:[]));
+      // Site URL is owner-allowlisted; no redirects, no browser auth, no arbitrary method or path.
+      const res=await send(url.href,{method:'GET',headers:{'X-Api-Key':key,accept:'application/json'},redirect:'error',signal:AbortSignal.any([req.signal,AbortSignal.timeout(15000)])});
+      if(!res.ok){
+        await res.body?.cancel();
+        return resultError(id,'Brilliant Directories read failed (HTTP '+res.status+'). Check API key, permissions and canonical site URL.');
+      }
+      const data=await readBounded(res);
+      if(data.status!=='success')return resultError(id,'Brilliant Directories did not confirm success. Check API key and permissions.');
+      let out;
+      if(tool.name==='bd_verify_connection'){
+        const verified=canonical(data.message?.website);
+        if(verified!==site)return resultError(id,'API returned a different canonical website. Configure that exact registered URL.');
+        out={site,verified:true};
+      }else{
+        if(!Array.isArray(data.message))return resultError(id,'Unexpected directory response shape.');
+        if(tool.fields){
+          out={site,records:data.message.slice(0,args.limit??5).map(row=>pick(row,tool.fields,key))};
+          for(const field of ['total','current_page','total_pages'])if(Number.isSafeInteger(Number(data[field]))&&data[field]!==null&&data[field]!==undefined)out[field]=Number(data[field]);
+          if(typeof data.next_page==='string'&&/^[\w+=/-]{1,128}$/.test(data.next_page)&&!data.next_page.includes(key))out.next_page=data.next_page;
+        }else{
+          if(data.message.length>500)return resultError(id,'Category response too large.');
+          out={site,categories:data.message.map(row=>tree(row,key))};
+        }
+      }
+      return rpc(id,{content:[{type:'text',text:JSON.stringify(out)}]});
+    }catch{return resultError(id,'Directory read unavailable, invalid, redirected or oversized. No changes were made.');}
+  };
+}

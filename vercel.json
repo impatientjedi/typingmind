@@ -1,0 +1,30 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "src",
+  "regions": [
+    "iad1"
+  ],
+  "rewrites": [
+    {
+      "source": "/ping",
+      "destination": "/api/ping"
+    },
+    {
+      "source": "/mcp-connect",
+      "destination": "/api/mcp-connect"
+    },
+    {
+      "source": "/api/mcp/aws",
+      "destination": "/api/aws-mcp"
+    },
+    {
+      "source": "/api/mcp/aws-operations",
+      "destination": "/api/aws-operations"
+    },
+    {
+      "source": "/api/mcp/aws-iam",
+      "destination": "/api/aws-iam"
+    }
+  ]
+}
