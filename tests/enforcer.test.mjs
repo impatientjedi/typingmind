@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {makeEnforcer,awsGate,bdGate,readGate,bdReadKinds,EnforcerError} from '../connector/enforcer.mjs';
-const env={VERCEL_ENV:'production',CONNECTOR_ENFORCER_TOKEN:'a'.repeat(64)};
+import {makeEnforcer,awsGate,bdGate,readGate,bdReadKinds,EnforcerError,validConnectorToken} from '../connector/enforcer.mjs';
+const env={VERCEL_ENV:'production',CONNECTOR_ENFORCER_TOKEN:'Aa1!'+'x'.repeat(21)};
 const request=readGate('github','impatientjedi/test','list_branches');
 test('no skill or provider input required; server authenticates exact fixed endpoint',async()=>{
  let calls=0;
@@ -39,4 +39,21 @@ test('ordinary site metadata reads have no guarded category, customer reads do',
  for(const [operation,path] of [['verifyToken','token/verify'],['getSiteInfo','site_info/get'],['listWidgets','data_widgets/get']])assert.deepEqual(bdReadKinds({operation,url:'https://scooperfinder.com/api/v2/'+path}),[]);
  assert.deepEqual(bdReadKinds({operation:'getUser',url:'https://scooperfinder.com/api/v2/user/get'}),['export']);
  assert.deepEqual(bdGate({method:'PUT',site:'https://scooperfinder.com',operation:'updateWidget'},'propose','id','digest').categories,['live']);
+});
+
+test('dedicated credential supports mixed-case, digit and symbol tokens longer than 24 characters',async()=>{
+ for(const token of ['Aa1!'+'x'.repeat(21),'Aa1!@#%^&*()[]{}-_=+;:,.?/'+'x'.repeat(70)]){
+  assert.equal(validConnectorToken(token),true);
+  await makeEnforcer({...env,CONNECTOR_ENFORCER_TOKEN:token},async(url,opts)=>{
+   assert.equal(new Headers(opts.headers).get('authorization'),'Bearer '+token);
+   return Response.json({allowed:true,decision:'allow'});
+  })(request);
+ }
+ for(const token of [undefined,'','Aa1!'+'x'.repeat(20),'aa1!'+'x'.repeat(21),'AA1!'+'X'.repeat(21),'Aa!!'+'x'.repeat(21),'Aa11'+'x'.repeat(21),'a'.repeat(64),env.CONNECTOR_ENFORCER_TOKEN+' ',env.CONNECTOR_ENFORCER_TOKEN+'\n',env.CONNECTOR_ENFORCER_TOKEN+'é']){
+  assert.equal(validConnectorToken(token),false);
+  await assert.rejects(()=>makeEnforcer({...env,CONNECTOR_ENFORCER_TOKEN:token},()=>assert.fail('invalid credential must never be sent'))(request),{code:'ENFORCER_CONFIG'});
+ }
+ for(const key of ['MCP_AUTH_TOKEN','MCP_APPROVAL_OWNER_TOKEN','MCP_GITHUB_TOKEN']){
+  await assert.rejects(()=>makeEnforcer({...env,[key]:env.CONNECTOR_ENFORCER_TOKEN},()=>assert.fail('reused token must never be sent'))(request),{code:'ENFORCER_CONFIG'});
+ }
 });
