@@ -17,6 +17,14 @@
     {
       "source": "/api/mcp/aws",
       "destination": "/api/aws-mcp"
+    },
+    {
+      "source": "/api/mcp/aws-operations",
+      "destination": "/api/aws-operations"
+    },
+    {
+      "source": "/api/mcp/aws-iam",
+      "destination": "/api/aws-iam"
     }
   ]
 }

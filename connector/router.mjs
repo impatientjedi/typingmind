@@ -1,3 +1,4 @@
+import {createChangeHandler,pathFor} from './aws-approval.mjs';
 import {createHandler as github} from './github.mjs';
 import {createAWSHandler,awsDestination,parseRequest} from './aws-gateway.mjs';
 
@@ -13,6 +14,7 @@ export function createRouter(route,env=process.env) {
         // Parse a bounded clone for routing; the provider validates its own request.
         const body=await parseRequest(req.clone());
         if(body?.url===awsDestination(req))return aws(req);
+        for(const kind of ['operations','iam'])if(body?.url===new URL(req.url).origin+pathFor(kind))return createChangeHandler(kind,'connect',env)(req);
       }catch{
         return new Response(JSON.stringify({userMessage:'Invalid or oversized connector request.'}),{status:400,headers:{'content-type':'application/json','cache-control':'no-store'}});
       }
