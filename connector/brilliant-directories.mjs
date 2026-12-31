@@ -1,5 +1,5 @@
-import {makeEnforcer,readGate,bdReadKinds} from './enforcer.mjs';
-import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest} from './bd-rest.mjs';
+import {makeEnforcer,readGate,bdReadKinds,EnforcerError} from './enforcer.mjs';
+import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest,BDRequestError,bdHttpError,bdNetworkError,bdResponseError} from './bd-rest.mjs';
 import {bdService,bdEnabled} from './bd-approval.mjs';
 import {s3Ledger} from './aws-approval.mjs';
 import { timingSafeEqual } from 'node:crypto';
@@ -14,7 +14,8 @@ const json = (status, value) => new Response(value === null ? null : JSON.string
 const fail = (status,userMessage) => json(status,{userMessage});
 const rpc = (id,result) => json(200,{jsonrpc:'2.0',id,result});
 const invalid = (id,code,message) => json(200,{jsonrpc:'2.0',id,error:{code,message}});
-const resultError = (id,message) => rpc(id,{isError:true,content:[{type:'text',text:message}]});
+const resultError = (id,message,code) => rpc(id,{isError:true,content:[{type:'text',text:code?'['+code+'] '+message:message}]});
+const diagnostic=(id,error,fallback)=>error instanceof EnforcerError||error instanceof BDRequestError?resultError(id,error.message,error.code):resultError(id,fallback);
 const protocols = new Set(['2024-11-05','2025-03-26','2025-06-18','2025-11-25']);
 function allows(req,env) {
   return env.VERCEL_ENV==='production' && new URL(req.url).origin===origin &&
@@ -91,7 +92,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
     }catch{return fail(400,'Invalid Brilliant Directories connector request.');}
     const site=canonical(headers.get('x-bd-site-url')), key=headers.get('x-api-key');
     const sites=(env.MCP_BD_SITES||'').split(',').map(v=>canonical(v.trim())).filter(Boolean);
-    if(!site||!sites.includes(site))return fail(403,'Directory is not registered. Check X-BD-Site-URL and MCP_BD_SITES.');
+    if(!site||!sites.includes(site))return fail(403,'Directory is not allowlisted by this connector. Check X-BD-Site-URL and MCP_BD_SITES (this is separate from Control Hub project registration).');
     if(!key||! /^[\x21-\x7e]{16,500}$/.test(key)||key===env.MCP_AUTH_TOKEN||key===env.MCP_GITHUB_TOKEN||key===env.MCP_APPROVAL_OWNER_TOKEN||key===env.CONNECTOR_ENFORCER_TOKEN)
       return fail(401,'Provide a valid Brilliant Directories API key in X-Api-Key.');
     if(!object(rpcBody)||rpcBody.jsonrpc!=='2.0')return fail(400,'Invalid MCP request.');
@@ -120,11 +121,11 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
         }
         if(bdGroupTools.some(t=>t.name===params?.name)){
           if(!object(a)||Object.keys(a).length!==2||!bdGroupMatches(params.name,a.operation)||JSON.stringify(a).includes(key))return invalid(id,-32602,'Invalid resource operation or parameters.');
-          const p=bdPlan(site,a.operation,a.arguments,env);
+          let p;try{p=bdPlan(site,a.operation,a.arguments,env);}catch{return invalid(id,-32602,'Invalid operation arguments. Inspect bd_operation_schema for the exact required fields.');}
           if(p.method==='GET'){await gate(readGate('bd',new URL(site).hostname,p.operation,bdReadKinds(p)));return respond(await bdRequest(p,key,req.signal,send));}
           return respond(await bdService(env,makeLedger(env),undefined,Date.now,gate).propose(site,a.operation,a.arguments,key));
         }
-      }catch{return resultError(id,'Brilliant Directories operation rejected or unavailable. No unapproved mutation was performed.');}
+      }catch(error){return diagnostic(id,error,'Brilliant Directories proposal or status unavailable. No unapproved mutation was performed.');}
     }
     const tool=catalog.find(t=>t.name===params?.name);
     const args=params?.arguments??{};
@@ -137,17 +138,14 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
     try{
       await gate(readGate('bd',new URL(site).hostname,tool.name,tool.name==='bd_list_members'?['export']:[]));
       // Site URL is owner-allowlisted; no redirects, no browser auth, no arbitrary method or path.
-      const res=await send(url.href,{method:'GET',headers:{'X-Api-Key':key,accept:'application/json'},redirect:'error',signal:AbortSignal.any([req.signal,AbortSignal.timeout(15000)])});
-      if(!res.ok){
-        await res.body?.cancel();
-        return resultError(id,'Brilliant Directories read failed (HTTP '+res.status+'). Check API key, permissions and canonical site URL.');
-      }
-      const data=await readBounded(res);
-      if(data.status!=='success')return resultError(id,'Brilliant Directories did not confirm success. Check API key and permissions.');
+      let res;try{res=await send(url.href,{method:'GET',headers:{'X-Api-Key':key,accept:'application/json'},redirect:'error',signal:AbortSignal.any([req.signal,AbortSignal.timeout(15000)])});}catch{throw bdNetworkError();}
+      if(!res.ok){await res.body?.cancel().catch(()=>{});throw bdHttpError(res.status);}
+      let data;try{data=await readBounded(res);}catch{throw bdResponseError();}
+      if(data?.status!=='success')throw bdResponseError();
       let out;
       if(tool.name==='bd_verify_connection'){
         const verified=canonical(data.message?.website);
-        if(verified!==site)return resultError(id,'API returned a different canonical website. Configure that exact registered URL.');
+        if(verified!==site)return resultError(id,'Brilliant Directories returned a different canonical website. Check the connected site URL.','BD_SITE_MISMATCH');
         out={site,verified:true};
       }else{
         if(!Array.isArray(data.message))return resultError(id,'Unexpected directory response shape.');
@@ -161,6 +159,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
         }
       }
       return rpc(id,{content:[{type:'text',text:JSON.stringify(out)}]});
-    }catch{return resultError(id,'Directory read unavailable, invalid, redirected or oversized. No changes were made.');}
+    }catch(error){return diagnostic(id,error,'Directory read unavailable or invalid. No changes were made.');}
   };
 }
+

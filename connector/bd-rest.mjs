@@ -59,20 +59,33 @@ function scrub(value,key,depth=0){
  if(obj(value))return Object.fromEntries(Object.entries(value).filter(([k])=>!secretField.test(k)&&!k.includes(key)).map(([k,v])=>[k,scrub(v,key,depth+1)]));
  return value;
 }
+export class BDRequestError extends Error {
+ constructor(code,message){super(message);this.name='BDRequestError';this.code=code;}
+}
+export function bdHttpError(status){
+ if(status===401)return new BDRequestError('BD_AUTH','Brilliant Directories rejected the API key (HTTP 401). Check the connected site key.');
+ if(status===403)return new BDRequestError('BD_PERMISSION','Brilliant Directories denied this operation (HTTP 403). Check the site API key endpoint permissions.');
+ if(status===429)return new BDRequestError('BD_RATE_LIMIT','Brilliant Directories rate limit reached (HTTP 429). Stop and retry later only for a safe read.');
+ if(status>=500)return new BDRequestError('BD_UNAVAILABLE','Brilliant Directories service is unavailable (HTTP '+status+').');
+ return new BDRequestError('BD_HTTP','Brilliant Directories returned HTTP '+status+'. Check the operation, site URL and API permissions.');
+}
+export const bdNetworkError=()=>new BDRequestError('BD_UNAVAILABLE','The Brilliant Directories API could not be reached, timed out, or attempted a redirect. Check the canonical site URL and connectivity.');
+export const bdResponseError=()=>new BDRequestError('BD_RESPONSE','Brilliant Directories did not confirm success or returned an invalid response. Inspect the API key and endpoint permissions.');
 async function bounded(res){const chunks=[];let len=0;for await(const chunk of res.body){len+=chunk.byteLength;if(len>1048576)throw Error('Too large');chunks.push(chunk)}return JSON.parse(Buffer.concat(chunks).toString('utf8'))}
 export async function bdRequest(p,key,signal,send=fetch){
  const headers={'X-Api-Key':key,accept:'application/json'};
  if(p.method!=='GET')headers['content-type']='application/x-www-form-urlencoded';
- const r=await send(p.url,{method:p.method,headers,...(p.method==='GET'?{}:{body:p.body}),redirect:'error',signal:AbortSignal.any([signal||new AbortController().signal,AbortSignal.timeout(18000)])});
- if(!r.ok){await r.body?.cancel();throw Error('BD HTTP '+r.status)}
- const data=await bounded(r);
- if(data?.status!=='success')throw Error('BD did not confirm success');
+ let r;try{r=await send(p.url,{method:p.method,headers,...(p.method==='GET'?{}:{body:p.body}),redirect:'error',signal:AbortSignal.any([signal||new AbortController().signal,AbortSignal.timeout(18000)])});}catch{throw bdNetworkError();}
+ if(!r.ok){await r.body?.cancel().catch(()=>{});throw bdHttpError(r.status);}
+ let data;try{data=await bounded(r);}catch{throw bdResponseError();}
+ if(data?.status!=='success')throw bdResponseError();
  if(p.method!=='GET'){
   const ids={};const row=Array.isArray(data.message)?data.message[0]:data.message;
   if(obj(row))for(const [k,v] of Object.entries(row))if(/^(id|[a-z_]+_id)$/.test(k)&&(/^\d{1,18}$/.test(String(v))))ids[k]=v;
   return {status:'success',site:p.site,operation:p.operation,ids};
  }
  // Verification returns only the canonical site, not key name or token.
- if(p.operation==='verifyToken'){if(canonicalBD(data.message?.website)!==p.site)throw Error('Site mismatch');return {site:p.site,verified:true};}
+ if(p.operation==='verifyToken'){if(canonicalBD(data.message?.website)!==p.site)throw new BDRequestError('BD_SITE_MISMATCH','Brilliant Directories returned a different canonical website. Check the connected site URL.');return {site:p.site,verified:true};}
  return scrub(data,key);
 }
+
