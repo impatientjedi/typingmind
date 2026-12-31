@@ -54,7 +54,7 @@ test('BD failures and mismatched site identity never return provider secrets',as
 });
 
 test('ordinary BD reads reach API through the authenticated gate even without linked project; guarded calls stop before API or ledger',async()=>{
- const config={...env,CONNECTOR_ENFORCER_TOKEN:'a'.repeat(64),MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
+ const config={...env,CONNECTOR_ENFORCER_TOKEN:'Aa1!'+'x'.repeat(21),MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
  const checked=[],upstream=[];
  const gate=makeEnforcer(config,async(url,opts)=>{
   assert.equal(url,'https://control-hub-two.vercel.app/api/mcp/connector-enforcer');

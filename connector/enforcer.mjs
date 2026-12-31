@@ -2,7 +2,7 @@
 const endpoint='https://control-hub-two.vercel.app/api/mcp/connector-enforcer';
 export const categories=['money','contact','live','settings','dns','delete','database','access','publish','export','secrets','other'];
 const messages=Object.freeze({
- ENFORCER_CONFIG:'Enforcer connection is not configured correctly on the production connector. Verify the dedicated server token configuration; never send it in chat.',
+ ENFORCER_CONFIG:'Enforcer connection is not configured correctly on the production connector. The dedicated server token must exceed 24 characters and contain uppercase and lowercase letters, digits and symbols, using printable ASCII without whitespace. Use a separate token; never send it in chat.',
  ENFORCER_AUTH:'Enforcer authentication failed. The production Control Hub and connector must use the same dedicated server token.',
  ENFORCER_UNAVAILABLE:'Control Hub Enforcer is unavailable or the connection timed out.',
  ENFORCER_PROTOCOL:'Enforcer returned an invalid or unexpected response. Verify the deployed Control Hub endpoint and connector versions.',
@@ -18,10 +18,14 @@ export class EnforcerError extends Error {
  constructor(code){super(Object.hasOwn(messages,code)?messages[code]:messages.ENFORCER_DENIED);this.name='EnforcerError';this.code=Object.hasOwn(messages,code)?code:'ENFORCER_DENIED';}
 }
 const reasons=Object.freeze({unregistered_resource:'ENFORCER_SCOPE',never:'ENFORCER_NEVER',restrict:'ENFORCER_RESTRICT',ask:'ENFORCER_ASK_READ',policy_unavailable:'ENFORCER_UNAVAILABLE',policy_changed:'ENFORCER_POLICY_CHANGED',duplicate_proposal:'ENFORCER_APPROVAL',proposal_changed_or_expired:'ENFORCER_APPROVAL',already_claimed:'ENFORCER_APPROVAL',invalid_request:'ENFORCER_PROTOCOL'});
+// Keep this contract identical to Control Hub's credential validation.
+export function validConnectorToken(token){
+ return typeof token==='string'&&token.length>24&&!/[^\x21-\x7e]/.test(token)&&/[A-Z]/.test(token)&&/[a-z]/.test(token)&&/[0-9]/.test(token)&&/[^A-Za-z0-9]/.test(token);
+}
 export function makeEnforcer(env=process.env,send=fetch){
  return async request=>{
   const token=env.CONNECTOR_ENFORCER_TOKEN;
-  if(env.VERCEL_ENV!=='production'||! /^[a-f0-9]{64}$/.test(token||'')||[env.MCP_AUTH_TOKEN,env.MCP_APPROVAL_OWNER_TOKEN,env.MCP_GITHUB_TOKEN].includes(token))throw new EnforcerError('ENFORCER_CONFIG');
+  if(env.VERCEL_ENV!=='production'||!validConnectorToken(token)||[env.MCP_AUTH_TOKEN,env.MCP_APPROVAL_OWNER_TOKEN,env.MCP_GITHUB_TOKEN].includes(token))throw new EnforcerError('ENFORCER_CONFIG');
   let r;
   try{r=await send(endpoint,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(request),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)});}
   catch{throw new EnforcerError('ENFORCER_UNAVAILABLE');}
