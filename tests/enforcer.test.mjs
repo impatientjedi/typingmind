@@ -19,3 +19,7 @@ test('AWS effects, BD owner classification and conservative customer read',()=>{
  assert.deepEqual(bdGate(p,'execute','id','digest',{confirmed:true,categories:['contact']}).categories,['live','delete','contact']);
  assert.deepEqual(bdReadKinds({url:'https://scooperfinder.com/api/v2/user/get',operation:'listUsers'}),['export']);
 });
+
+test('widget metadata/code is not a member export',()=>{
+ assert.deepEqual(bdReadKinds({url:'https://scooperfinder.com/api/v2/data_widgets/get',operation:'listWidgets'}),[]);
+});

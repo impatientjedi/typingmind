@@ -37,5 +37,5 @@ export function readGate(kind,resource,operation,categories=[]){return {kind,res
 // treated conservatively, without maintaining a second API permissions matrix.
 export function bdReadKinds(p){
  const group=new URL(p.url).pathname.split('/')[3];
- return p.operation==='verifyToken'||['site_info','list_countries','list_professions','list_services','location_cities','location_states','subscription_types','tag_groups','tag_types','tags','data_types'].includes(group)?[]:['export'];
+ return p.operation==='verifyToken'||['site_info','data_widgets','menus','menu_items','sidebars','form','form_fields','redirect_301','list_seo','email_templates','list_countries','list_professions','list_services','location_cities','location_states','subscription_types','tag_groups','tag_types','tags','data_types'].includes(group)?[]:['export'];
 }
