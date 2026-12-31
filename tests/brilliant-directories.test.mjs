@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBDHandler as originalBD} from '../connector/brilliant-directories.mjs';
+import {makeEnforcer} from '../connector/enforcer.mjs';
 import {createRouter} from '../connector/router.mjs';
 const allowGate=async()=>{};
 const createBDHandler=(env,send,ledger)=>originalBD(env,send,ledger,allowGate);
@@ -49,5 +50,37 @@ test('BD member projections retain pagination but strip credentials, email, card
 test('BD failures and mismatched site identity never return provider secrets',async()=>{
  for(const response of [()=>{throw Error(key)},()=>mock({status:'error',message:key}),()=>mock({status:'success',message:{website:'https://second.example',key}})]){
  const r=await createBDHandler(env,response)(req());const t=await r.text();assert.ok(JSON.parse(t).result.isError);assert.ok(!t.includes(key));
+ }
+});
+
+test('ordinary BD reads reach API through the authenticated gate even without linked project; guarded calls stop before API or ledger',async()=>{
+ const config={...env,CONNECTOR_ENFORCER_TOKEN:'a'.repeat(64),MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
+ const checked=[],upstream=[];
+ const gate=makeEnforcer(config,async(url,opts)=>{
+  assert.equal(url,'https://control-hub-two.vercel.app/api/mcp/connector-enforcer');
+  assert.equal(opts.headers.authorization,'Bearer '+config.CONNECTOR_ENFORCER_TOKEN);
+  const q=JSON.parse(opts.body);checked.push(q);
+  assert.equal(q.resource,'scooperfinder.com');
+  return q.phase==='read'&&q.categories.length===0?Response.json({allowed:true,decision:'allow'}):Response.json({allowed:false,reason:'unregistered_resource'},{status:403});
+ });
+ const h=originalBD(config,async(url,opts)=>{
+  upstream.push(url);assert.equal(opts.method,'GET');assert.equal(opts.headers['X-Api-Key'],key);
+  return mock({status:'success',message:url.includes('/token/')?{website:'https://scooperfinder.com'}:{website_id:59691}});
+ },()=>({async create(){assert.fail('guarded proposal cannot be persisted')}}),gate);
+ for(const c of [call('bd_verify_connection'),call('bd_api_token',{operation:'verifyToken',arguments:{}}),call('bd_api_site_info',{operation:'getSiteInfo',arguments:{}})]){
+  const r=await (await h(req(c))).json();assert.ok(!r.result?.isError,JSON.stringify(r));assert.ok(r.result);
+ }
+ for(const c of [call('bd_list_members'),call('bd_api_user',{operation:'getUser',arguments:{user_id:1}}),call('bd_api_user',{operation:'updateUser',arguments:{user_id:1,company:'synthetic fixture'}})]){
+  const r=await (await h(req(c))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,/ENFORCER_SCOPE/);
+ }
+ assert.equal(upstream.length,3);assert.deepEqual(checked.map(q=>q.categories),[[],[],[],['export'],['export'],['live']]);
+});
+test('provider HTTP diagnostics on convenience and grouped reads never expose upstream bodies or keys',async()=>{
+ const config={...env,MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
+ for(const request of [call('bd_verify_connection'),call('bd_api_token',{operation:'verifyToken',arguments:{}})]){
+  for(const [status,code] of [[401,'BD_AUTH'],[403,'BD_PERMISSION'],[429,'BD_RATE_LIMIT'],[503,'BD_UNAVAILABLE'],[400,'BD_HTTP']]){
+   const h=originalBD(config,async()=>new Response(key,{status}),undefined,allowGate);
+   const r=await (await h(req(request))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,new RegExp(code));assert.ok(!JSON.stringify(r).includes(key));
+  }
  }
 });

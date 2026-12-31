@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {makeEnforcer,awsGate,bdGate,readGate,bdReadKinds} from '../connector/enforcer.mjs';
+import {makeEnforcer,awsGate,bdGate,readGate,bdReadKinds,EnforcerError} from '../connector/enforcer.mjs';
 const env={VERCEL_ENV:'production',CONNECTOR_ENFORCER_TOKEN:'a'.repeat(64)};
 const request=readGate('github','impatientjedi/test','list_branches');
 test('no skill or provider input required; server authenticates exact fixed endpoint',async()=>{
@@ -22,4 +22,21 @@ test('AWS effects, BD owner classification and conservative customer read',()=>{
 
 test('widget metadata/code is not a member export',()=>{
  assert.deepEqual(bdReadKinds({url:'https://scooperfinder.com/api/v2/data_widgets/get',operation:'listWidgets'}),[]);
+});
+
+test('diagnostics distinguish configuration, auth, scope, policy, receipt and transport without leaking response data',async()=>{
+ const cases=[
+  [{},async()=>assert.fail(),'ENFORCER_CONFIG'],
+  [env,async()=>Response.json({reason:'authentication_failed'},{status:401}),'ENFORCER_AUTH'],
+  ...[['unregistered_resource',403,'ENFORCER_SCOPE'],['never',403,'ENFORCER_NEVER'],['restrict',403,'ENFORCER_RESTRICT'],['ask',403,'ENFORCER_ASK_READ'],['policy_unavailable',503,'ENFORCER_UNAVAILABLE'],['duplicate_proposal',409,'ENFORCER_APPROVAL'],['already_claimed',409,'ENFORCER_APPROVAL'],['proposal_changed_or_expired',403,'ENFORCER_APPROVAL'],['policy_changed',403,'ENFORCER_POLICY_CHANGED'],['synthetic-secret',403,'ENFORCER_DENIED']].map(([reason,status,code])=>[env,async()=>Response.json({allowed:false,reason,detail:'synthetic-secret'},{status}),code]),
+  [env,async()=>{throw Error('synthetic-secret')},'ENFORCER_UNAVAILABLE'],
+  [env,async()=>Response.json({allowed:true}),'ENFORCER_PROTOCOL'],
+  [env,async()=>Response.json({allowed:true,decision:'ask'}),'ENFORCER_ASK_READ']
+ ];
+ for(const [config,send,code] of cases)await assert.rejects(()=>makeEnforcer(config,send)(request),e=>e instanceof EnforcerError&&e.code===code&&!e.message.includes('synthetic-secret'));
+});
+test('ordinary site metadata reads have no guarded category, customer reads do',()=>{
+ for(const [operation,path] of [['verifyToken','token/verify'],['getSiteInfo','site_info/get'],['listWidgets','data_widgets/get']])assert.deepEqual(bdReadKinds({operation,url:'https://scooperfinder.com/api/v2/'+path}),[]);
+ assert.deepEqual(bdReadKinds({operation:'getUser',url:'https://scooperfinder.com/api/v2/user/get'}),['export']);
+ assert.deepEqual(bdGate({method:'PUT',site:'https://scooperfinder.com',operation:'updateWidget'},'propose','id','digest').categories,['live']);
 });

@@ -1,16 +1,39 @@
 // Trusted backend only. Never expose this token or gate as an MCP tool.
 const endpoint='https://control-hub-two.vercel.app/api/mcp/connector-enforcer';
 export const categories=['money','contact','live','settings','dns','delete','database','access','publish','export','secrets','other'];
+const messages=Object.freeze({
+ ENFORCER_CONFIG:'Enforcer connection is not configured correctly on the production connector. Verify the dedicated server token configuration; never send it in chat.',
+ ENFORCER_AUTH:'Enforcer authentication failed. The production Control Hub and connector must use the same dedicated server token.',
+ ENFORCER_UNAVAILABLE:'Control Hub Enforcer is unavailable or the connection timed out.',
+ ENFORCER_PROTOCOL:'Enforcer returned an invalid or unexpected response. Verify the deployed Control Hub endpoint and connector versions.',
+ ENFORCER_SCOPE:'Enforcer blocked a guarded operation: the service resource is not linked to an active Control Hub project.',
+ ENFORCER_NEVER:'Enforcer denied the operation: a current rule is Never.',
+ ENFORCER_RESTRICT:'Enforcer restricted the operation: a current rule is missing or does not permit it.',
+ ENFORCER_ASK_READ:'Enforcer requires authorization for this guarded read; the connector cannot consume a write approval for a read.',
+ ENFORCER_APPROVAL:'Enforcer rejected the proposal or execution receipt: it is duplicate, expired, changed, or already used.',
+ ENFORCER_POLICY_CHANGED:'Enforcer blocked execution because the current policy changed.',
+ ENFORCER_DENIED:'Enforcer denied the operation.',
+});
+export class EnforcerError extends Error {
+ constructor(code){super(Object.hasOwn(messages,code)?messages[code]:messages.ENFORCER_DENIED);this.name='EnforcerError';this.code=Object.hasOwn(messages,code)?code:'ENFORCER_DENIED';}
+}
+const reasons=Object.freeze({unregistered_resource:'ENFORCER_SCOPE',never:'ENFORCER_NEVER',restrict:'ENFORCER_RESTRICT',ask:'ENFORCER_ASK_READ',policy_unavailable:'ENFORCER_UNAVAILABLE',policy_changed:'ENFORCER_POLICY_CHANGED',duplicate_proposal:'ENFORCER_APPROVAL',proposal_changed_or_expired:'ENFORCER_APPROVAL',already_claimed:'ENFORCER_APPROVAL',invalid_request:'ENFORCER_PROTOCOL'});
 export function makeEnforcer(env=process.env,send=fetch){
  return async request=>{
   const token=env.CONNECTOR_ENFORCER_TOKEN;
-  if(env.VERCEL_ENV!=='production'||! /^[a-f0-9]{64}$/.test(token||'')||[env.MCP_AUTH_TOKEN,env.MCP_APPROVAL_OWNER_TOKEN,env.MCP_GITHUB_TOKEN].includes(token))throw Error('Enforcer unavailable');
+  if(env.VERCEL_ENV!=='production'||! /^[a-f0-9]{64}$/.test(token||'')||[env.MCP_AUTH_TOKEN,env.MCP_APPROVAL_OWNER_TOKEN,env.MCP_GITHUB_TOKEN].includes(token))throw new EnforcerError('ENFORCER_CONFIG');
   let r;
   try{r=await send(endpoint,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(request),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)});}
-  catch{throw Error('Enforcer unavailable');}
-  if(!r.ok)throw Error('Enforcer denied or unavailable');
-  let result;try{result=await r.json();}catch{throw Error('Enforcer unavailable');}
-  if(result?.allowed!==true||!['allow','ask'].includes(result.decision)||request.phase==='read'&&result.decision!=='allow')throw Error('Enforcer denied');
+  catch{throw new EnforcerError('ENFORCER_UNAVAILABLE');}
+  if(r.status===401)throw new EnforcerError('ENFORCER_AUTH');
+  let result;try{result=await r.json();}catch{throw new EnforcerError(r.status>=500?'ENFORCER_UNAVAILABLE':'ENFORCER_PROTOCOL');}
+  if(!r.ok){
+   const reason=result?.reason;
+   if(typeof reason==='string'&&Object.hasOwn(reasons,reason))throw new EnforcerError(reasons[reason]);
+   throw new EnforcerError(r.status>=500?'ENFORCER_UNAVAILABLE':r.status===403?'ENFORCER_DENIED':'ENFORCER_PROTOCOL');
+  }
+  if(result?.allowed!==true||!['allow','ask'].includes(result.decision))throw new EnforcerError('ENFORCER_PROTOCOL');
+  if(request.phase==='read'&&result.decision!=='allow')throw new EnforcerError('ENFORCER_ASK_READ');
  };
 }
 const awsKinds={
@@ -39,3 +62,4 @@ export function bdReadKinds(p){
  const group=new URL(p.url).pathname.split('/')[3];
  return p.operation==='verifyToken'||['site_info','data_widgets','menus','menu_items','sidebars','form','form_fields','redirect_301','list_seo','email_templates','list_countries','list_professions','list_services','location_cities','location_states','subscription_types','tag_groups','tag_types','tags','data_types'].includes(group)?[]:['export'];
 }
+
