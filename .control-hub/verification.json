@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "runtime": "Node 24.24.0",
+  "install": "npm ci",
+  "test": "npm test",
+  "build": "npm run build",
+  "inputs": [
+    "package-lock.json",
+    ".nvmrc"
+  ],
+  "workflow": ".github/workflows/project-verification.yml"
+}
