@@ -1,3 +1,6 @@
+import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest} from './bd-rest.mjs';
+import {bdService,bdEnabled} from './bd-approval.mjs';
+import {s3Ledger} from './aws-approval.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { parseRequest } from './aws-gateway.mjs';
 
@@ -72,7 +75,7 @@ async function readBounded(res){
   for await(const chunk of res.body){n+=chunk.byteLength;if(n>1024*1024)throw Error();chunks.push(chunk);}
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export function createBDHandler(env=process.env, send=fetch){
+export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger){
   return async req=>{
     if(!allows(req,env))return fail(403,'Brilliant Directories is available only on the production connector.');
     if(!auth(req,env))return fail(401,'Invalid connector token.');
@@ -96,11 +99,32 @@ export function createBDHandler(env=process.env, send=fetch){
     if(!Number.isSafeInteger(id)&&!(typeof id==='string'&&/^[\w.-]{1,128}$/.test(id)))return fail(400,'Invalid MCP ID.');
     if(method==='initialize'){
       if(typeof params?.protocolVersion!=='string')return invalid(id,-32602,'Invalid protocol version.');
-      return rpc(id,{protocolVersion:protocols.has(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'typingmind-brilliant-directories-read-only',version:'1.0.0'}});
+      return rpc(id,{protocolVersion:protocols.has(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'typingmind-brilliant-directories',version:'2.0.0'}});
     }
     if(method==='ping')return rpc(id,{});
-    if(method==='tools/list')return rpc(id,{tools:catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}}))});
+    if(method==='tools/list')return rpc(id,{tools:[...catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}})),...(bdEnabled(env)?[...bdGroupTools,bdSchemaTool,bdStatusTool]:[])]});
     if(method!=='tools/call')return invalid(id,-32601,'Method not allowed.');
+    if(bdEnabled(env)){
+      const a=params?.arguments;
+      const respond=value=>rpc(id,{content:[{type:'text',text:JSON.stringify(value)}]});
+      try{
+        if(params?.name===bdSchemaTool.name){
+          const op=object(a)&&Object.keys(a).length===1&&bdOperation(a.operation);
+          if(!op)return invalid(id,-32602,'Unknown operation.');
+          return respond(op);
+        }
+        if(params?.name===bdStatusTool.name){
+          if(!object(a)||Object.keys(a).length!==1)return invalid(id,-32602,'Invalid status request.');
+          return respond(await bdService(env,makeLedger(env)).status(a.id,site,key));
+        }
+        if(bdGroupTools.some(t=>t.name===params?.name)){
+          if(!object(a)||Object.keys(a).length!==2||!bdGroupMatches(params.name,a.operation)||JSON.stringify(a).includes(key))return invalid(id,-32602,'Invalid resource operation or parameters.');
+          const p=bdPlan(site,a.operation,a.arguments,env);
+          if(p.method==='GET')return respond(await bdRequest(p,key,req.signal,send));
+          return respond(await bdService(env,makeLedger(env)).propose(site,a.operation,a.arguments,key));
+        }
+      }catch{return resultError(id,'Brilliant Directories operation rejected or unavailable. No unapproved mutation was performed.');}
+    }
     const tool=catalog.find(t=>t.name===params?.name);
     const args=params?.arguments??{};
     if(!tool||!valid(tool.inputSchema,args))return invalid(id,-32602,'Unknown read-only tool or invalid arguments.');
