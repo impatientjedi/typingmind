@@ -51,6 +51,14 @@ export function awsGate(p,phase,ref,digest){
 }
 export function bdGate(p,phase,ref,digest,review){
  const mandatory=p.method==='DELETE'?['live','delete']:['live'];
+ const group=new URL(p.url).pathname.split('/')[3];
+ // New endpoint families with intrinsically guarded effects cannot be
+ // under-classified by an AI or by omitting a checkbox at owner review.
+ if(p.operation!=='refreshSiteCache'&&['website_settings','website_design_settings','data_flows','data_flow_actions','bd_webhooks','installer_groups','installer_steps','plugin_records','image_settings'].includes(group))mandatory.push('settings');
+ if(['bd_webhooks','data_flow_actions','data_flows','installer_groups','installer_steps','plugin_records'].includes(group))mandatory.push('access');
+ if(['email_schedule','email_automation_settings','email_outbox','messages','chat_message_items','chat_message_threads'].includes(group))mandatory.push('contact');
+ if(['post_transactions','marketing_offers'].includes(group))mandatory.push('money');
+ if(p.operation==='applyDesignSettings'&&p.arguments?.changes?.delete?.length)mandatory.push('delete');
  let kinds=mandatory;
  if(phase==='execute'){
   if(review?.confirmed!==true||!Array.isArray(review.categories)||review.categories.length>12||review.categories.some(k=>!categories.includes(k)))throw Error('Owner must classify effects');
@@ -64,6 +72,11 @@ export function readGate(kind,resource,operation,categories=[]){return {kind,res
 // treated conservatively, without maintaining a second API permissions matrix.
 export function bdReadKinds(p){
  const group=new URL(p.url).pathname.split('/')[3];
- return p.operation==='verifyToken'||['site_info','data_widgets','menus','menu_items','sidebars','form','form_fields','redirect_301','list_seo','email_templates','list_countries','list_professions','list_services','location_cities','location_states','subscription_types','tag_groups','tag_types','tags','data_types'].includes(group)?[]:['export'];
+ if(group==='website_design_settings'){
+  // A bounded named context or single design record is ordinary presentation metadata;
+  // whole-site discovery receives the existing export policy.
+  return p.operation==='getDesignSetting'||p.operation==='getDesignSettingFields'||(p.operation==='getDesignSettingsContext'&&p.arguments?.names)||p.operation==='listDesignSettings'&&p.arguments?.property==='setting_name'&&p.arguments?.property_value?[]:['export'];
+ }
+ return p.operation==='verifyToken'||['site_info','data_widgets','menus','menu_items','sidebars','form','form_fields','redirect_301','list_seo','email_templates','list_countries','list_professions','list_services','location_cities','location_states','subscription_types','tag_groups','tag_types','tags','data_types','data_widgets_rel','website_labels','website_labels_translation','list_seo_template','image_settings','category_group','list_states'].includes(group)?[]:['export'];
 }
 
