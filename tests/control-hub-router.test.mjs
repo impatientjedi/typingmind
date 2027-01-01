@@ -4,7 +4,7 @@ import {createRouter} from '../connector/router.mjs';
 import {hubDestination} from '../connector/control-hub.mjs';
 
 test('private /mcp-connect routes only the exact Hub URL and keeps the original request limit',{timeout:5000},async()=>{
-  const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'private-fixture-'.repeat(3),CHUNNEL_MCP_TOKEN:'upstream-fixture-'.repeat(3)};
+  const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'private-fixture-'.repeat(3),CONTROL_HUB_MCP_TOKEN:'upstream-fixture-'.repeat(3)};
   let sent=0;
   const route=createRouter('connect',env,async (url,init)=>{
     sent++;
@@ -21,5 +21,6 @@ test('private /mcp-connect routes only the exact Hub URL and keeps the original 
   assert.equal((await call(hubDestination)).status,200);
   assert.ok((await call(hubDestination+'?url=other')).status>=400);
   assert.equal((await call('x'.repeat(65537))).status,400);
+  assert.ok((await call('https://control-hub-two.vercel.app/api/mcp/chunnel')).status>=400);
   assert.equal(sent,1);
 });

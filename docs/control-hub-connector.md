@@ -4,10 +4,10 @@ Use the existing private connector for server-to-server access to Control Hub. K
 
 ## Owner setup after review
 
-1. In the standalone TypingMind Vercel project, configure the production-only secret `CHUNNEL_MCP_TOKEN` to match Control Hub's dedicated MCP credential. Keep it separate from the private connector token, GitHub credentials, Enforcer and approval secrets. Never paste it in a chat or the TypingMind UI. Keep the existing Enforcer settings.
-2. After owner approval, deploy the reviewed version with the production settings. Preview deployments reject this route. Until the server credential is present, the new connection fails closed.
-3. In standalone TypingMind, select the existing private connector and add a custom remote HTTP MCP server named **Control Hub** with the exact URL `https://control-hub-two.vercel.app/api/mcp/chunnel` (no trailing slash). Leave upstream authentication headers empty. Use the existing connector authentication. A direct browser connection is unsupported.
-4. Enable Control Hub in the project conversation and refresh the tools. Verify that `get_repository_access` is offered. The available review tools depend on current Hub configuration.
+1. In the standalone TypingMind Vercel project, configure the production-only secret `CONTROL_HUB_MCP_TOKEN` to match the corresponding production variable in Control Hub. Never use the legacy Chunnel credential. Keep it separate from the private connector token, GitHub credentials, Enforcer and approval secrets. Never paste it in a chat or the TypingMind UI. Keep the existing Enforcer settings.
+2. Deploy Control Hub first, then standalone TypingMind after owner review. Preview deployments reject this route. Until the server credential is present, the new connection fails closed.
+3. In standalone TypingMind, select the existing private connector and add a custom remote HTTP MCP server named **Control Hub** with the exact URL `https://controlhub.dns137.com/api/mcp/control-hub` (no trailing slash). Leave upstream authentication headers empty. Use the existing connector authentication. A direct browser connection is unsupported.
+4. If an earlier Control Hub entry uses /api/mcp/chunnel, replace its URL with the address above. Keep The Chunnel’s own settings unchanged. Enable Control Hub in the project conversation and refresh the tools. Verify that `get_repository_access` is offered. The available review tools depend on current Hub configuration.
 
 ## Read-only acceptance check
 
@@ -19,4 +19,4 @@ Only repository metadata, open PRs, access checks, master skills, PR verificatio
 
 ## Rollback
 
-Disable this connection and remove its standalone server credential from the next approved deployment, or revert this PR. Do not remove Control Hub's own credential. No schema or repository migration is involved.
+Disable this connection and remove its standalone server credential from the next approved deployment, or revert this PR. Revoke the matching standalone credential in Control Hub when retiring this client. Keep The Chunnel’s credential unchanged. No schema or repository migration is involved.

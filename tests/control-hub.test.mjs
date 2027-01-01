@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {connectHub,hubDestination} from '../connector/control-hub.mjs';
 
 const origin='https://typingmind-standalone.vercel.app',repo='impatientjedi/niche-scout';
-const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'client-fixture-'.repeat(3),CHUNNEL_MCP_TOKEN:'server-fixture-'.repeat(3)};
+const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'client-fixture-'.repeat(3),CONTROL_HUB_MCP_TOKEN:'server-fixture-'.repeat(3)};
 const headers={origin,authorization:'Bearer '+env.MCP_AUTH_TOKEN,'content-type':'application/json','sec-fetch-site':'same-origin'};
 const call=(name,args={repo})=>({method:'tools/call',params:{name,arguments:args}});
 const proposal=call('create_review_pr',{repo,title:'Example review',body:'Fixture',files:[{path:'docs/example.md',content:'test'}]});
@@ -30,8 +30,8 @@ test('initialize, notice, ping and discovery use a fixed, credential-isolated Hu
   assert.deepEqual(result.result.tools.map(x=>x.name),['get_repository_access','get_repository','create_review_pr','list_master_skills']);
   assert.equal(sent.length,3);
   for(const {url,init} of sent){
-    assert.equal(url,'https://control-hub-two.vercel.app/api/mcp/chunnel');
-    assert.equal(init.headers.authorization,'Bearer '+env.CHUNNEL_MCP_TOKEN);
+    assert.equal(url,'https://controlhub.dns137.com/api/mcp/control-hub');
+    assert.equal(init.headers.authorization,'Bearer '+env.CONTROL_HUB_MCP_TOKEN);
     assert.equal(init.headers.origin,undefined);
     assert.equal(init.redirect,'error');
     assert.equal(init.cache,'no-store');
@@ -43,8 +43,10 @@ test('reject wrong host, credential reuse, missing auth, unsupported methods and
   const send=()=>{calls++;throw Error();};
   for(const options of [
     {origin:'https://example.org'},{headers:{origin:'https://example.org'}},{headers:{authorization:''}},
-    {headers:{'sec-fetch-site':'cross-site'}},{env:{VERCEL_ENV:'preview'}},{env:{CHUNNEL_MCP_TOKEN:''}},
-    {env:{CHUNNEL_MCP_TOKEN:env.MCP_AUTH_TOKEN}},{env:{CONNECTOR_ENFORCER_TOKEN:env.CHUNNEL_MCP_TOKEN}},
+    {headers:{'sec-fetch-site':'cross-site'}},{env:{VERCEL_ENV:'preview'}},{env:{CONTROL_HUB_MCP_TOKEN:''}},
+    {env:{CONTROL_HUB_MCP_TOKEN:'',CHUNNEL_MCP_TOKEN:env.CONTROL_HUB_MCP_TOKEN}},
+    {env:{CHUNNEL_MCP_TOKEN:env.CONTROL_HUB_MCP_TOKEN}},
+    {env:{CONTROL_HUB_MCP_TOKEN:env.MCP_AUTH_TOKEN}},{env:{CONNECTOR_ENFORCER_TOKEN:env.CONTROL_HUB_MCP_TOKEN}},
     {envelope:{url:hubDestination+'?alternate=1'}},{envelope:{options:{method:'GET'}}}
   ])assert.ok((await request(proposal,send,options)).status>=400);
   for(const rpc of [call('merge'),call('prepare_claude_task'),call('create_issue'),call('create_branch',{repo:'../wrong'}),{method:'resources/read'},{method:'tools/list',id:null}])
@@ -86,7 +88,7 @@ test('preserve owner review, Enforcer denials and uncertain outcomes without ret
       const rpc=JSON.parse(init.body);
       sent.push(rpc.params);
       if(sent.length===1)return reply(rpc.id,content(ok));
-      if(!outcome)throw Error(env.CHUNNEL_MCP_TOKEN);
+      if(!outcome)throw Error(env.CONTROL_HUB_MCP_TOKEN);
       return reply(rpc.id,outcome);
     });
     assert.deepEqual(sent,[call('get_repository_access').params,proposal.params]);
@@ -95,12 +97,12 @@ test('preserve owner review, Enforcer denials and uncertain outcomes without ret
   }
 });
 test('malformed or unavailable scope evidence never reaches mutation or exposes upstream secrets',async()=>{
-  for(const bad of [()=>new Response(env.CHUNNEL_MCP_TOKEN,{status:401}),()=>reply('other',content(ok)),
-    ()=>reply('scope',content({token:env.CHUNNEL_MCP_TOKEN})),()=>reply('scope',content('x'.repeat(2097152))),
+  for(const bad of [()=>new Response(env.CONTROL_HUB_MCP_TOKEN,{status:401}),()=>reply('other',content(ok)),
+    ()=>reply('scope',content({token:env.CONTROL_HUB_MCP_TOKEN})),()=>reply('scope',content('x'.repeat(2097152))),
     ()=>reply('scope',{isError:true,...content(ok)}),()=>reply('scope',{})]){
     let count=0;
     const response=await request(proposal,async()=>{count++;return bad();});
     assert.equal(count,1);assert.ok(response.status>=400);
-    assert.ok(!(await response.text()).includes(env.CHUNNEL_MCP_TOKEN));
+    assert.ok(!(await response.text()).includes(env.CONTROL_HUB_MCP_TOKEN));
   }
 });
