@@ -1,7 +1,7 @@
 import {makeEnforcer,bdGate} from './enforcer.mjs';
 import {randomUUID,randomBytes,createHash,createHmac,createCipheriv,createDecipheriv,timingSafeEqual} from 'node:crypto';
 import {bdPlan,bdRequest,allowedBD} from './bd-rest.mjs';
-const idValid=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
+export const bdApprovalIdValid=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
 export const bdEnabled=env=>env.MCP_BD_CHANGES_ENABLED==='true'&&/^[a-f0-9]{64}$/.test(env.MCP_APPROVAL_OWNER_TOKEN||'')&&env.MCP_APPROVAL_OWNER_TOKEN!==env.MCP_AUTH_TOKEN;
 const eq=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
@@ -22,7 +22,7 @@ function open(env,r){
 }
 function view(r,p){return {id:r.id,state:r.state,createdAt:r.createdAt,expiresAt:r.expiresAt,plan:p,digest:r.digest,decisionAt:r.decisionAt,result:r.result};}
 export function bdService(env,ledger,execute=bdRequest,now=Date.now,gate=makeEnforcer(env)){
- const load=async id=>{if(!bdEnabled(env)||!idValid(id))throw Error('Invalid request');const x=await ledger.get(id);if(x.record.id!==id||x.record.plan?.kind!=='bd')throw Error('Invalid request');return x;};
+ const load=async id=>{if(!bdEnabled(env)||!bdApprovalIdValid(id))throw Error('Invalid request');const x=await ledger.get(id);if(x.record.id!==id||x.record.plan?.kind!=='bd')throw Error('Invalid request');return x;};
  return {
   async propose(site,op,args,key){
    if(!bdEnabled(env)||!allowedBD(site,env)||typeof key!=='string'||key.length<16||JSON.stringify(args).includes(key))throw Error('BD writes disabled or credential invalid');

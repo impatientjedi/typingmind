@@ -31,38 +31,81 @@ function valid(s,v,depth=0){
  if(s.type==='object')return obj(v)&&Object.keys(v).every(k=>Object.hasOwn(s.properties||{},k)&&valid(s.properties[k],v[k],depth+1))&&(s.required||[]).every(k=>Object.hasOwn(v,k));
  return false;
 }
+// Only refer to trusted catalog field names and types. Never echo an invalid
+// value or unknown field name: either may contain the user's credential or data.
+export const bdInvalidArguments=message=>new BDRequestError('BD_INVALID_ARGUMENTS',message);
+function describeExpected(s){
+ if(s.anyOf||s.oneOf)return (s.anyOf||s.oneOf).map(describeExpected).join(' or ');
+ if(s.enum)return 'one of the values in bd_operation_schema';
+ if(s.type==='array')return 'an array of at most 200 items matching the schema';
+ if(s.type==='object')return 'an object matching the schema';
+ if(s.type==='null')return 'null';
+ if(s.type==='boolean')return 'a boolean (true or false)';
+ if(s.type==='string')return 'a string of at most '+Math.min(s.maxLength??14000,14000)+' characters without a null character';
+ if(s.type==='integer'||s.type==='number'){
+  const min=s.minimum===undefined?'':' at least '+s.minimum;
+  const max=s.maximum===undefined?'':' at most '+s.maximum;
+  return (s.type==='integer'?'an integer':'a finite number')+min+(min&&max?' and':'')+max;
+ }
+ return 'a value matching bd_operation_schema';
+}
+function explainInvalid(s,v,path,depth=0){
+ if(depth<=10&&!s.anyOf&&!s.oneOf&&!s.enum){
+  if(s.type==='object'&&obj(v)){
+   for(const k of s.required||[])if(!Object.hasOwn(v,k))return 'Missing required argument '+path+'.'+k+'.';
+   if(Object.keys(v).some(k=>!Object.hasOwn(s.properties||{},k)))return path+' contains unsupported fields. Use only fields listed by bd_operation_schema.';
+   for(const k of Object.keys(v))if(!valid(s.properties[k],v[k],depth+1))return explainInvalid(s.properties[k],v[k],path+'.'+k,depth+1);
+  }
+  if(s.type==='array'&&Array.isArray(v)&&v.length<=200){
+   const index=v.findIndex(x=>!valid(s.items,x,depth+1));
+   if(index!==-1)return explainInvalid(s.items,v[index],path+'['+index+']',depth+1);
+  }
+ }
+ return path+' must be '+describeExpected(s)+'.';
+}
 export function bdOperation(id){return byId.get(id);}
 export function bdGroupMatches(name,id){const op=byId.get(id);return !!op&&name==='bd_api_'+group(op);}
 export function bdPlan(site,id,args,env){
  const op=byId.get(id);
- if(!allowedBD(site,env)||!op||!obj(args)||!Object.keys(args).every(k=>Object.hasOwn(op.params,k)&&valid(op.params[k],args[k]))||!op.required.every(k=>Object.hasOwn(args,k)))throw Error('Invalid operation or parameters');
- if(JSON.stringify(args).length>14000)throw Error('Proposal too large');
+ if(!allowedBD(site,env))throw bdInvalidArguments('The connected directory is not allowlisted. Verify the intended site and connector.');
+ if(!op)throw bdInvalidArguments('Unknown operation. Use bd_operation_schema and the operation list of the matching BD resource tool.');
+ if(!obj(args))throw bdInvalidArguments('arguments must be an object. Use {} when the operation takes no parameters.');
+ for(const k of op.required)if(!Object.hasOwn(args,k))throw bdInvalidArguments('Missing required argument arguments.'+k+'. Inspect bd_operation_schema for '+op.id+'.');
+ if(Object.keys(args).some(k=>!Object.hasOwn(op.params,k)))throw bdInvalidArguments('arguments contains unsupported fields. Use only parameters listed by bd_operation_schema for '+op.id+'.');
+ for(const k of Object.keys(args))if(!valid(op.params[k],args[k]))throw bdInvalidArguments(explainInvalid(op.params[k],args[k],'arguments.'+k)+' Inspect bd_operation_schema for '+op.id+'.');
+ if(JSON.stringify(args).length>14000)throw bdInvalidArguments('Arguments exceed the 14,000-character connector limit. Narrow the request without changing its intended scope.');
  if(id==='applyDesignSettings'){
   const c=args.changes, entries=[...(c.set||[]),...(c.delete||[])];
   const names=entries.map(x=>x.name.toLowerCase());
-  if(!entries.length||entries.length>100||new Set(names).size!==names.length||entries.some(x=>!safeSettingName(x.name)||/^website_(head|css|header|footer)(_old)?$/i.test(x.name)))throw Error('Invalid design change');
+  if(!entries.length||entries.length>100)throw bdInvalidArguments('arguments.changes must contain 1–100 total setting entries in set and delete.');
+  if(new Set(names).size!==names.length)throw bdInvalidArguments('arguments.changes contains duplicate setting names. Use each name once, ignoring case.');
+  if(entries.some(x=>/^website_(head|css|header|footer)(_old)?$/i.test(x.name)))throw bdInvalidArguments('applyDesignSettings cannot modify site-wide code. Read the exact setting record with listDesignSettings and getDesignSetting; use updateDesignSetting for an existing code record through the owner approval workflow.');
+  if(entries.some(x=>!safeSettingName(x.name)))throw bdInvalidArguments('arguments.changes contains an invalid or restricted setting name. Use a verified non-sensitive setting name.');
  }
- if(id==='getDesignSettingsContext'&&args.names!==undefined&&(!args.names||args.names.split(',').length>1000||!args.names.split(',').every(safeSettingName)))throw Error('Invalid setting names');
+ if(id==='getDesignSettingsContext'&&args.names!==undefined&&(!args.names||args.names.split(',').length>1000||!args.names.split(',').every(safeSettingName)))throw bdInvalidArguments('arguments.names must be a comma-separated list of 1–1000 verified non-sensitive setting names, each 1–64 letters, digits, underscores or hyphens.');
  if(group(op)==='website_settings'||group(op)==='website_design_settings'){
-  if(args.field!==undefined&&!safeSettingName(args.field)||args.setting_name!==undefined&&!safeSettingName(args.setting_name))throw Error('Restricted setting name');
-  if(args.property!==undefined&&([args.property].flat().some(x=>!['id','setting_id','field','setting_name','category','layout_group'].includes(x))))throw Error('Filter only on setting metadata');
-  if(args.order_column!==undefined&&!['id','setting_id','field','setting_name','category','layout_group'].includes(args.order_column)||args.group_by!==undefined&&!['id','setting_id','field','setting_name','category','layout_group'].includes(args.group_by))throw Error('Filter only on setting metadata');
+  if(args.field!==undefined&&!safeSettingName(args.field)||args.setting_name!==undefined&&!safeSettingName(args.setting_name))throw bdInvalidArguments('arguments.field or arguments.setting_name contains an invalid or restricted setting name. Use a verified non-sensitive setting name.');
+  const metadata=['id','setting_id','field','setting_name','category','layout_group'];
+  const settingNameField=group(op)==='website_design_settings'?'setting_name':'field';
+  if(args.property!==undefined&&([args.property].flat().some(x=>!metadata.includes(x))))throw bdInvalidArguments('arguments.property must filter only on setting metadata. To look up a setting by name, use property: "'+settingNameField+'" (not "name"), property_value: the setting name, and property_logic: "eq". Allowed metadata fields: '+metadata.join(', ')+'.');
+  if(args.order_column!==undefined&&!metadata.includes(args.order_column))throw bdInvalidArguments('arguments.order_column must use setting metadata: '+metadata.join(', ')+'.');
+  if(args.group_by!==undefined&&!metadata.includes(args.group_by))throw bdInvalidArguments('arguments.group_by must use setting metadata: '+metadata.join(', ')+'.');
  }
  const query=new URLSearchParams(),body=new URLSearchParams();let path=op.path;
  for(const k of Object.keys(args).sort()){
   const v=args[k],pos=op.positions[k];
   if(pos==='path'){
-   if(!/^\d{1,18}$/.test(String(v))||Number(v)<=0)throw Error('Invalid record ID');
+   if(!/^\d{1,18}$/.test(String(v))||Number(v)<=0)throw bdInvalidArguments('arguments.'+k+' must be a positive record ID from the verified directory.');
    path=path.replace('{'+k+'}',encodeURIComponent(String(v)));
   }else if(pos==='query'||pos==='body'){
    const target=pos==='query'?query:body;
    if(k==='_clear_fields'&&Array.isArray(v))target.set('__clear_fields',v.join(','));
-   else if(k==='replace'||k==='copy_of')throw Error('Hosted MCP helper field is not a direct REST operation');
+   else if(k==='replace'||k==='copy_of')throw bdInvalidArguments('arguments.'+k+' is a hosted-MCP helper and is not implemented in this private REST connector. Use documented direct REST operations through the connector.');
    else if(Array.isArray(v)&&pos==='query'&&['property','property_value','property_logic','property_operator'].includes(k))v.forEach(x=>target.append(k+'[]',String(x)));
    else target.set(k,typeof v==='object'?JSON.stringify(v):String(v));
-  }else throw Error('Unsupported field');
+  }else throw bdInvalidArguments('A catalog field has no supported REST parameter mapping. Inspect bd_operation_schema.');
  }
- if(path.includes('{'))throw Error('Missing path parameter');
+ if(path.includes('{'))throw bdInvalidArguments('Missing required record ID. Inspect bd_operation_schema for '+op.id+'.');
  const url=new URL(path,site);url.search=query.toString();
  return {kind:'bd',site,operation:id,method:op.method,url:url.href,arguments:args,body:body.toString(),impact:op.method==='DELETE'?'Permanent deletion may be irreversible.':op.method==='GET'?'Read only.':'This operation may change live directory data or trigger side effects.'};
 }

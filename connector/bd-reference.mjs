@@ -66,6 +66,10 @@ export function referenceOperations(baseline){
      if(action==='update')params._clear_fields={type:'array',items:{type:'string',enum:Object.keys(params).filter(k=>k!==m.key)}};
      opId=action+stem;
     }else continue;
+    if(Object.hasOwn(params,'property')&&['website_design_settings','website_settings'].includes(model)){
+     const field=model==='website_design_settings'?'setting_name':'field';
+     params.property={...params.property,description:'Filter on setting metadata only. For exact setting name lookup use property: "'+field+'", property_value: the verified setting name, property_logic: "eq". Do not use property: "name" or filter on setting values.'};
+    }
     spec={id:opId,params,required};
    }
    if(ids.has(spec.id))spec={...spec,id:spec.id+'Rest'};

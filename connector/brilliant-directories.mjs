@@ -1,6 +1,6 @@
 import {makeEnforcer,readGate,bdReadKinds,EnforcerError} from './enforcer.mjs';
 import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest,BDRequestError,bdHttpError,bdNetworkError,bdResponseError} from './bd-rest.mjs';
-import {bdService,bdEnabled} from './bd-approval.mjs';
+import {bdService,bdEnabled,bdApprovalIdValid} from './bd-approval.mjs';
 import {s3Ledger} from './aws-approval.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { parseRequest } from './aws-gateway.mjs';
@@ -15,6 +15,9 @@ const fail = (status,userMessage) => json(status,{userMessage});
 const rpc = (id,result) => json(200,{jsonrpc:'2.0',id,result});
 const invalid = (id,code,message) => json(200,{jsonrpc:'2.0',id,error:{code,message}});
 const resultError = (id,message,code) => rpc(id,{isError:true,content:[{type:'text',text:code?'['+code+'] '+message:message}]});
+// Tool-level failures must use an MCP CallToolResult, not a JSON-RPC error
+// envelope. TypingMind reads result.content for a completed tools/call.
+const argumentError=(id,message)=>resultError(id,message+' No directory operation or approval request was made.','BD_INVALID_ARGUMENTS');
 const diagnostic=(id,error,fallback)=>error instanceof EnforcerError||error instanceof BDRequestError?resultError(id,error.message,error.code):resultError(id,fallback);
 const protocols = new Set(['2024-11-05','2025-03-26','2025-06-18','2025-11-25']);
 function allows(req,env) {
@@ -111,25 +114,41 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
       const respond=value=>rpc(id,{content:[{type:'text',text:JSON.stringify(value)}]});
       try{
         if(params?.name===bdSchemaTool.name){
-          const op=object(a)&&Object.keys(a).length===1&&bdOperation(a.operation);
-          if(!op)return invalid(id,-32602,'Unknown operation.');
+          if(!object(a)||Object.keys(a).length!==1||!Object.hasOwn(a,'operation')||typeof a.operation!=='string')return argumentError(id,'bd_operation_schema requires exactly one string argument: operation.');
+          const op=bdOperation(a.operation);
+          if(!op)return argumentError(id,'Unknown operation. Use the operation list in the matching bd_api_<resource> tool.');
           return respond(op);
         }
         if(params?.name===bdStatusTool.name){
-          if(!object(a)||Object.keys(a).length!==1)return invalid(id,-32602,'Invalid status request.');
+          if(!object(a)||Object.keys(a).length!==1||!Object.hasOwn(a,'id')||!bdApprovalIdValid(a.id))return argumentError(id,'bd_change_status requires exactly one argument: the approval request id (UUID) returned by the connector. Use the same verified directory.');
           return respond(await bdService(env,makeLedger(env)).status(a.id,site,key));
         }
         if(bdGroupTools.some(t=>t.name===params?.name)){
-          if(!object(a)||Object.keys(a).length!==2||!bdGroupMatches(params.name,a.operation)||JSON.stringify(a).includes(key))return invalid(id,-32602,'Invalid resource operation or parameters.');
-          let p;try{p=bdPlan(site,a.operation,a.arguments,env);}catch{return invalid(id,-32602,'Invalid operation arguments. Inspect bd_operation_schema for the exact required fields.');}
+          if(!object(a)||Object.keys(a).length!==2||!Object.hasOwn(a,'operation')||!Object.hasOwn(a,'arguments')||typeof a.operation!=='string')return argumentError(id,'Supply exactly operation (a string) and arguments (an object, or {} if empty). Inspect bd_operation_schema first.');
+          if(JSON.stringify(a).includes(key))return argumentError(id,'Do not include credentials in tool arguments. The connected directory key is supplied separately.');
+          const op=bdOperation(a.operation);
+          if(!op)return argumentError(id,'Unknown operation. Use bd_operation_schema and the operation list of the matching resource tool.');
+          if(!bdGroupMatches(params.name,a.operation))return argumentError(id,'This operation belongs to bd_api_'+op.path.split('/')[3]+'. Use that resource tool and its advertised schema.');
+          let p;try{p=bdPlan(site,a.operation,a.arguments,env);}catch(error){
+            if(error instanceof BDRequestError&&error.code==='BD_INVALID_ARGUMENTS')return argumentError(id,error.message);
+            return resultError(id,'Operation validation failed. Inspect bd_operation_schema before attempting a corrected request. No directory operation or approval request was made.','BD_INVALID_ARGUMENTS');
+          }
           if(p.method==='GET'){await gate(readGate('bd',new URL(site).hostname,p.operation,bdReadKinds(p)));return respond(await bdRequest(p,key,req.signal,send));}
           return respond(await bdService(env,makeLedger(env),undefined,Date.now,gate).propose(site,a.operation,a.arguments,key));
         }
       }catch(error){return diagnostic(id,error,'Brilliant Directories proposal or status unavailable. No unapproved mutation was performed.');}
     }
+    if(!bdEnabled(env)&&(params?.name===bdSchemaTool.name||params?.name===bdStatusTool.name||bdGroupTools.some(t=>t.name===params?.name)))return resultError(id,'The approval-enabled REST catalog is unavailable on this connector. Check tools/list and the configured connector. No directory operation or approval request was made.','BD_TOOL_UNAVAILABLE');
     const tool=catalog.find(t=>t.name===params?.name);
     const args=params?.arguments??{};
-    if(!tool||!valid(tool.inputSchema,args))return invalid(id,-32602,'Unknown read-only tool or invalid arguments.');
+    if(!tool)return resultError(id,'Unknown BD tool. Select a tool advertised by tools/list. No directory operation or approval request was made.','BD_UNKNOWN_TOOL');
+    if(!valid(tool.inputSchema,args)){
+      if(!object(args))return argumentError(id,'Tool arguments must be an object.');
+      if(Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)))return argumentError(id,'This tool contains unsupported arguments. Use only the fields in its advertised schema.');
+      if(Object.hasOwn(args,'limit')&&(!Number.isSafeInteger(args.limit)||args.limit<1||args.limit>25))return argumentError(id,'arguments.limit must be an integer from 1 to 25.');
+      if(Object.hasOwn(args,'page'))return argumentError(id,'arguments.page must be the opaque next_page cursor from the same directory and previous response.');
+      return argumentError(id,'Inspect the advertised tool schema for valid arguments.');
+    }
     const url=new URL('/api/v2/'+tool.path,site);
     if(tool.fields){
       url.searchParams.set('limit',String(args.limit??5));

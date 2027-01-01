@@ -36,7 +36,10 @@ test('each site has independently routed credentials; never forwards unrelated h
 });
 test('BD blocks mutation and arbitrary parameters before network calls',async()=>{
  let n=0;const h=createBDHandler(env,async()=>{n++});
- for(const c of [call('create_user'),call('bd_list_members',{url:'https://evil.example'}),call('bd_list_members',{limit:100}),call('bd_verify_connection',{site:'https://second.example'}),call('bd_list_members',{page:'x&include_token=1'})])assert.equal((await (await h(req(c))).json()).error.code,-32602);
+ for(const [c,code] of [[call('create_user'),'BD_UNKNOWN_TOOL'],[call('bd_list_members',{url:'https://evil.example'}),'BD_INVALID_ARGUMENTS'],[call('bd_list_members',{limit:100}),'BD_INVALID_ARGUMENTS'],[call('bd_verify_connection',{site:'https://second.example'}),'BD_INVALID_ARGUMENTS'],[call('bd_list_members',{page:'x&include_token=1'}),'BD_INVALID_ARGUMENTS']]){
+  const r=await (await h(req(c))).json();
+  assert.equal(r.error,undefined);assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,new RegExp(code));
+ }
  assert.equal(n,0);
 });
 test('BD member projections retain pagination but strip credentials, email, card and unknown fields',async()=>{
@@ -82,5 +85,76 @@ test('provider HTTP diagnostics on convenience and grouped reads never expose up
    const h=originalBD(config,async()=>new Response(key,{status}),undefined,allowGate);
    const r=await (await h(req(request))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,new RegExp(code));assert.ok(!JSON.stringify(r).includes(key));
   }
+ }
+});
+
+const restConfig={...env,MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
+const groupCall=(operation,args,group='website_design_settings')=>call('bd_api_'+group,{operation,arguments:args});
+test('invalid ScooperFinder design filters are MCP tool results with the exact correction, without calling Enforcer or BD',async()=>{
+ const h=originalBD(restConfig,async()=>assert.fail('BD must not be called'),()=>assert.fail('ledger must not be opened'),async()=>assert.fail('invalid request must not call Enforcer'));
+ for(const setting of ['website_footer','website_css']){
+  const response=await h(req(groupCall('listDesignSettings',{property:'name',property_value:setting,limit:5})));
+  const r=await response.json();
+  assert.equal(response.status,200);assert.equal(r.id,1);assert.equal(r.error,undefined);
+  assert.equal(r.result.isError,true);assert.equal(r.result.content[0].type,'text');
+  assert.match(r.result.content[0].text,/BD_INVALID_ARGUMENTS/);
+  assert.match(r.result.content[0].text,/property: "setting_name"/);
+  assert.match(r.result.content[0].text,/property_logic: "eq"/);
+  assert.match(r.result.content[0].text,/No directory operation or approval request was made/);
+  assert.ok(!JSON.stringify(r).includes(key));
+ }
+});
+test('schema explains lookup field and corrected read reaches the same existing gate and REST URL',async()=>{
+ let gates=0,calls=0;
+ const h=originalBD(restConfig,async(url,opt)=>{
+  calls++;assert.equal(opt.method,'GET');const u=new URL(url);
+  assert.equal(u.pathname,'/api/v2/website_design_settings/get');assert.equal(u.searchParams.get('property'),'setting_name');
+  assert.equal(u.searchParams.get('property_value'),'website_css');assert.equal(u.searchParams.get('property_logic'),'eq');assert.equal(u.searchParams.get('limit'),'5');
+  return mock({status:'success',message:[{setting_id:1,setting_name:'website_css',setting_value:'.fixture {}'}]});
+ },()=>assert.fail('read must not open ledger'),async q=>{gates++;assert.equal(q.phase,'read');assert.deepEqual(q.categories,[])});
+ const schema=await (await h(req(call('bd_operation_schema',{operation:'listDesignSettings'})))).json();
+ assert.match(JSON.parse(schema.result.content[0].text).params.property.description,/setting_name/);
+ const r=await (await h(req(groupCall('listDesignSettings',{property:'setting_name',property_value:'website_css',property_logic:'eq',limit:5})))).json();
+ assert.equal(r.result.isError,undefined);assert.equal(JSON.parse(r.result.content[0].text).message[0].setting_id,1);
+ assert.equal(gates,1);assert.equal(calls,1);
+});
+test('malformed known tool arguments give field-specific guidance without echoing data or reaching guard or ledger',async()=>{
+ const h=originalBD(restConfig,async()=>assert.fail('must not call BD'),()=>assert.fail('must not call ledger'),async()=>assert.fail('must not call Enforcer'));
+ const sensitive='synthetic-private-input';
+ for(const [c,expected] of [
+  [groupCall('getDesignSetting',{}),/Missing required argument arguments.setting_id/],
+  [groupCall('listDesignSettings',{limit:101}),/arguments.limit.*integer.*at least 1.*at most 100/],
+  [groupCall('listDesignSettings',{[sensitive]:sensitive}),/unsupported fields/],
+  [groupCall('getDesignSetting',{setting_id:sensitive}),/arguments.setting_id.*integer/],
+  [groupCall('getDesignSetting',null),/arguments must be an object/],
+  [groupCall('applyDesignSettings',{changes:{set:[{name:'custom_1',value:'value'}]}}),/arguments.changes.set.0..expect/],
+  [groupCall('applyDesignSettings',{changes:{set:[{name:'website_css',value:'.fixture {}',expect:null}]}}),/cannot modify site-wide code.*updateDesignSetting/],
+  [groupCall('getDesignSettingsContext',{names:sensitive+'-token'}),/verified non-sensitive setting names/],
+  [groupCall('listDesignSettings',{property:'setting_value',property_value:sensitive}),/setting metadata/],
+  [groupCall('listDesignSettings',{order_column:sensitive}),/arguments.order_column/],
+  [groupCall('listDesignSettings',{group_by:sensitive}),/arguments.group_by/],
+  [groupCall('getSiteInfo',{}),/belongs to bd_api_site_info/],
+  [groupCall(sensitive,{}),/Unknown operation/],
+  [groupCall('listDesignSettings',{property_value:key}),/Do not include credentials/],
+  [call('bd_api_website_design_settings',{operation:'listDesignSettings',unexpected:{}}),/Supply exactly operation/],
+  [call('bd_operation_schema',{operation:sensitive}),/Unknown operation/],
+  [call('bd_operation_schema',{extra:sensitive}),/requires exactly one string argument/],
+  [call('bd_change_status',{id:sensitive}),/approval request id \(UUID\)/],
+  [call('bd_list_members',{limit:sensitive}),/limit must be an integer from 1 to 25/],
+  [call('bd_list_members',{page:sensitive+'&token=1'}),/opaque next_page cursor/]
+ ]){
+  const response=await h(req(c));const r=await response.json();
+  assert.equal(response.status,200);assert.equal(r.error,undefined);assert.equal(r.result.isError,true);
+  const t=r.result.content[0].text;assert.match(t,/BD_INVALID_ARGUMENTS/);assert.match(t,expected);
+  assert.ok(!t.includes(sensitive)&&!t.includes(key),t);
+ }
+});
+test('disabled catalog and unknown tools are actionable tool errors but protocol failures retain RPC envelope',async()=>{
+ const h=originalBD(env,async()=>assert.fail(),()=>assert.fail(),async()=>assert.fail());
+ for(const [c,code] of [[groupCall('listDesignSettings',{}),'BD_TOOL_UNAVAILABLE'],[call('bd_operation_schema'),'BD_TOOL_UNAVAILABLE'],[call('approve'),'BD_UNKNOWN_TOOL']]){
+  const r=await (await h(req(c))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,new RegExp(code));assert.equal(r.error,undefined);
+ }
+ for(const [c,code] of [[{jsonrpc:'2.0',id:1,method:'unknown'},-32601],[{jsonrpc:'2.0',id:1,method:'initialize',params:{}},-32602]]){
+  const r=await (await h(req(c))).json();assert.equal(r.error.code,code);assert.equal(r.result,undefined);
  }
 });
