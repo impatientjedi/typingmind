@@ -29,7 +29,7 @@ test('POST, PUT and DELETE proposals never send upstream and all fields and key 
   const p=JSON.parse((await r.json()).result.content[0].text);assert.equal(p.state,'pending');
   const raw=JSON.stringify((await ledger.get(p.id)).record);assert.ok(!raw.includes(key)&&!raw.includes('verification fixture'));assert.equal(calls,0);
  }
- assert.equal((await (await h(req(rpc('approve',{id:'x'})))).json()).error.code,-32602);
+ const rejected=await (await h(req(rpc('approve',{id:'x'})))).json();assert.equal(rejected.result.isError,true);assert.match(rejected.result.content[0].text,/BD_UNKNOWN_TOOL/);
 });
 test('owner auth required, exact immutable plan, one atomic execution and no cross-site status',async()=>{
  const ledger=memory();let n=0;const svc=bdService(env,ledger,async(p,k)=>{n++;assert.equal(k,key);assert.equal(p.method,'DELETE');assert.equal(p.url,site+'/api/v2/user/delete');assert.equal(p.body,'user_id=12');return {status:'success'}});
