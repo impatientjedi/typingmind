@@ -1,7 +1,4 @@
-import {makeEnforcer,readGate,bdReadKinds,EnforcerError} from './enforcer.mjs';
-import {bdGroupTools,bdSchemaTool,bdStatusTool,bdOperation,bdGroupMatches,bdPlan,bdRequest,BDRequestError,bdHttpError,bdNetworkError,bdResponseError} from './bd-rest.mjs';
-import {bdService,bdEnabled,bdApprovalIdValid} from './bd-approval.mjs';
-import {s3Ledger} from './aws-approval.mjs';
+import {bdGroupTools,bdSchemaTool,bdOperation,bdGroupMatches,bdPlan,bdRequest,BDRequestError,bdHttpError,bdNetworkError,bdResponseError} from './bd-rest.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { parseRequest } from './aws-gateway.mjs';
 
@@ -17,8 +14,8 @@ const invalid = (id,code,message) => json(200,{jsonrpc:'2.0',id,error:{code,mess
 const resultError = (id,message,code) => rpc(id,{isError:true,content:[{type:'text',text:code?'['+code+'] '+message:message}]});
 // Tool-level failures must use an MCP CallToolResult, not a JSON-RPC error
 // envelope. TypingMind reads result.content for a completed tools/call.
-const argumentError=(id,message)=>resultError(id,message+' No directory operation or approval request was made.','BD_INVALID_ARGUMENTS');
-const diagnostic=(id,error,fallback)=>error instanceof EnforcerError||error instanceof BDRequestError?resultError(id,error.message,error.code):resultError(id,fallback);
+const argumentError=(id,message)=>resultError(id,message+' No directory operation was made.','BD_INVALID_ARGUMENTS');
+const diagnostic=(id,error,fallback)=>error instanceof BDRequestError?resultError(id,error.message,error.code):resultError(id,fallback);
 const protocols = new Set(['2024-11-05','2025-03-26','2025-06-18','2025-11-25']);
 function allows(req,env) {
   return env.VERCEL_ENV==='production' && new URL(req.url).origin===origin &&
@@ -80,7 +77,7 @@ async function readBounded(res){
   for await(const chunk of res.body){n+=chunk.byteLength;if(n>1024*1024)throw Error();chunks.push(chunk);}
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger,gate=makeEnforcer(env)){
+export function createBDHandler(env=process.env, send=fetch){
   return async req=>{
     if(!allows(req,env))return fail(403,'Brilliant Directories is available only on the production connector.');
     if(!auth(req,env))return fail(401,'Invalid connector token.');
@@ -95,7 +92,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
     }catch{return fail(400,'Invalid Brilliant Directories connector request.');}
     const site=canonical(headers.get('x-bd-site-url')), key=headers.get('x-api-key');
     const sites=(env.MCP_BD_SITES||'').split(',').map(v=>canonical(v.trim())).filter(Boolean);
-    if(!site||!sites.includes(site))return fail(403,'Directory is not allowlisted by this connector. Check X-BD-Site-URL and MCP_BD_SITES (this is separate from Control Hub project registration).');
+    if(!site||!sites.includes(site))return fail(403,'Directory is not allowlisted by this connector. Check X-BD-Site-URL and MCP_BD_SITES.');
     if(!key||! /^[\x21-\x7e]{16,500}$/.test(key)||key===env.MCP_AUTH_TOKEN||key===env.MCP_GITHUB_TOKEN||key===env.MCP_APPROVAL_OWNER_TOKEN||key===env.CONNECTOR_ENFORCER_TOKEN)
       return fail(401,'Provide a valid Brilliant Directories API key in X-Api-Key.');
     if(!object(rpcBody)||rpcBody.jsonrpc!=='2.0')return fail(400,'Invalid MCP request.');
@@ -104,12 +101,12 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
     if(!Number.isSafeInteger(id)&&!(typeof id==='string'&&/^[\w.-]{1,128}$/.test(id)))return fail(400,'Invalid MCP ID.');
     if(method==='initialize'){
       if(typeof params?.protocolVersion!=='string')return invalid(id,-32602,'Invalid protocol version.');
-      return rpc(id,{protocolVersion:protocols.has(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'typingmind-brilliant-directories',version:'2.0.0'}});
+      return rpc(id,{protocolVersion:protocols.has(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'typingmind-brilliant-directories',version:'3.0.0'}});
     }
     if(method==='ping')return rpc(id,{});
-    if(method==='tools/list')return rpc(id,{tools:[...catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}})),...(bdEnabled(env)?[...bdGroupTools,bdSchemaTool,bdStatusTool]:[])]});
+    if(method==='tools/list')return rpc(id,{tools:[...catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}})),...bdGroupTools,bdSchemaTool]});
     if(method!=='tools/call')return invalid(id,-32601,'Method not allowed.');
-    if(bdEnabled(env)){
+    {
       const a=params?.arguments;
       const respond=value=>rpc(id,{content:[{type:'text',text:JSON.stringify(value)}]});
       try{
@@ -119,10 +116,6 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
           if(!op)return argumentError(id,'Unknown operation. Use the operation list in the matching bd_api_<resource> tool.');
           return respond(op);
         }
-        if(params?.name===bdStatusTool.name){
-          if(!object(a)||Object.keys(a).length!==1||!Object.hasOwn(a,'id')||!bdApprovalIdValid(a.id))return argumentError(id,'bd_change_status requires exactly one argument: the approval request id (UUID) returned by the connector. Use the same verified directory.');
-          return respond(await bdService(env,makeLedger(env)).status(a.id,site,key));
-        }
         if(bdGroupTools.some(t=>t.name===params?.name)){
           if(!object(a)||Object.keys(a).length!==2||!Object.hasOwn(a,'operation')||!Object.hasOwn(a,'arguments')||typeof a.operation!=='string')return argumentError(id,'Supply exactly operation (a string) and arguments (an object, or {} if empty). Inspect bd_operation_schema first.');
           if(JSON.stringify(a).includes(key))return argumentError(id,'Do not include credentials in tool arguments. The connected directory key is supplied separately.');
@@ -131,17 +124,16 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
           if(!bdGroupMatches(params.name,a.operation))return argumentError(id,'This operation belongs to bd_api_'+op.path.split('/')[3]+'. Use that resource tool and its advertised schema.');
           let p;try{p=bdPlan(site,a.operation,a.arguments,env);}catch(error){
             if(error instanceof BDRequestError&&error.code==='BD_INVALID_ARGUMENTS')return argumentError(id,error.message);
-            return resultError(id,'Operation validation failed. Inspect bd_operation_schema before attempting a corrected request. No directory operation or approval request was made.','BD_INVALID_ARGUMENTS');
+            return resultError(id,'Operation validation failed. Inspect bd_operation_schema before attempting a corrected request. No directory operation was made.','BD_INVALID_ARGUMENTS');
           }
-          if(p.method==='GET'){await gate(readGate('bd',new URL(site).hostname,p.operation,bdReadKinds(p)));return respond(await bdRequest(p,key,req.signal,send));}
-          return respond(await bdService(env,makeLedger(env),undefined,Date.now,gate).propose(site,a.operation,a.arguments,key));
+          // Native BD key endpoint permissions are authoritative. Execute once; no approval or policy service.
+          return respond(await bdRequest(p,key,req.signal,send));
         }
-      }catch(error){return diagnostic(id,error,'Brilliant Directories proposal or status unavailable. No unapproved mutation was performed.');}
+      }catch(error){return diagnostic(id,error,'Brilliant Directories request unavailable or invalid. If a write may have been sent, inspect live state before retrying.');}
     }
-    if(!bdEnabled(env)&&(params?.name===bdSchemaTool.name||params?.name===bdStatusTool.name||bdGroupTools.some(t=>t.name===params?.name)))return resultError(id,'The approval-enabled REST catalog is unavailable on this connector. Check tools/list and the configured connector. No directory operation or approval request was made.','BD_TOOL_UNAVAILABLE');
     const tool=catalog.find(t=>t.name===params?.name);
     const args=params?.arguments??{};
-    if(!tool)return resultError(id,'Unknown BD tool. Select a tool advertised by tools/list. No directory operation or approval request was made.','BD_UNKNOWN_TOOL');
+    if(!tool)return resultError(id,'Unknown BD tool. Select a tool advertised by tools/list. No directory operation was made.','BD_UNKNOWN_TOOL');
     if(!valid(tool.inputSchema,args)){
       if(!object(args))return argumentError(id,'Tool arguments must be an object.');
       if(Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)))return argumentError(id,'This tool contains unsupported arguments. Use only the fields in its advertised schema.');
@@ -155,7 +147,6 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
       if(args.page)url.searchParams.set('page',args.page);
     }
     try{
-      await gate(readGate('bd',new URL(site).hostname,tool.name,tool.name==='bd_list_members'?['export']:[]));
       // Site URL is owner-allowlisted; no redirects, no browser auth, no arbitrary method or path.
       let res;try{res=await send(url.href,{method:'GET',headers:{'X-Api-Key':key,accept:'application/json'},redirect:'error',signal:AbortSignal.any([req.signal,AbortSignal.timeout(15000)])});}catch{throw bdNetworkError();}
       if(!res.ok){await res.body?.cancel().catch(()=>{});throw bdHttpError(res.status);}

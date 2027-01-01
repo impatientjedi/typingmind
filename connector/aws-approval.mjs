@@ -1,5 +1,4 @@
-import {makeEnforcer,awsGate,categories} from './enforcer.mjs';
-import {bdService,bdEnabled} from './bd-approval.mjs';
+import {makeEnforcer,awsGate} from './enforcer.mjs';
 import {randomUUID,createHash,timingSafeEqual} from 'node:crypto';
 import {awsCredentialsProvider} from '@vercel/oidc-aws-credentials-provider';
 import {S3Client,PutObjectCommand,GetObjectCommand} from '@aws-sdk/client-s3';
@@ -112,9 +111,11 @@ export function createApprovalHandler(env=process.env,makeLedger=s3Ledger,execut
    const b=await parseRequest(req),ledger=makeLedger(env);
    if(!validId(b.id))return fail(400,'Invalid request ID.');
    const {record}=await ledger.get(b.id);
-   const svc=record.plan?.kind==='bd'&&bdEnabled(env)?bdService(env,ledger,undefined,Date.now,gate):service(env,ledger,execute,Date.now,gate);
+   // Historical BD proposals are never executed through the AWS approval route.
+   if(record.plan?.kind==='bd')return fail(409,'Legacy BD request retired. Inspect live directory state before issuing a new request.');
+   const svc=service(env,ledger,execute,Date.now,gate);
    if(b.action==='inspect')return json(200,await svc.inspect(b.id));
-   if(b.action==='approve'||b.action==='reject')return json(200,await svc.decide(b.id,b.digest,b.action,req.signal,b.review));
+   if(b.action==='approve'||b.action==='reject')return json(200,await svc.decide(b.id,b.digest,b.action,req.signal));
    return fail(400,'Invalid action.');
   }catch{return fail(409,'Request invalid, expired, already decided or unavailable. Do not retry an uncertain operation.');}
  };
@@ -124,8 +125,8 @@ $('request').value=new URLSearchParams(location.search).get('id')||'';
 async function send(action){const id=$('request').value.trim(), token=$('token').value.trim();
  if(action!=='inspect'&&(!current||current.id!==id))return;
  $('inspect').disabled=$('approve').disabled=$('reject').disabled=true;
- try{const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({action,id,digest:current?.digest,review:current?.plan?.kind==='bd'&&action==='approve'?{confirmed:$('classified').checked,categories:[...document.querySelectorAll('input[data-kind]:checked')].map(x=>x.value)}:undefined})});const data=await r.json();
- $('output').textContent=JSON.stringify(data,null,2);current=r.ok?data:null;$('classification').hidden=current?.plan?.kind!=='bd';$('classified').checked=false;for(const x of document.querySelectorAll('input[data-kind]'))x.checked=false;
+ try{const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({action,id,digest:current?.digest})});const data=await r.json();
+ $('output').textContent=JSON.stringify(data,null,2);current=r.ok?data:null;
  }catch{current=null;$('output').textContent='Request unavailable. Check the target system before retrying.';}
  $('inspect').disabled=false;const ready=current?.state==='pending'&&current.expiresAt>Date.now();$('approve').disabled=$('reject').disabled=!ready;
  if(action!=='inspect')$('token').value='';
@@ -133,4 +134,4 @@ async function send(action){const id=$('request').value.trim(), token=$('token')
 $('inspect').onclick=()=>send('inspect');$('approve').onclick=()=>{if(confirm('Execute exactly the displayed operation once?'))send('approve')};$('reject').onclick=()=>send('reject');
 $('request').oninput=()=>{current=null;$('approve').disabled=$('reject').disabled=true;};`;
 const scriptHash=createHash('sha256').update(script).digest('base64');
-const page='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Change approval</title><style>body{font:16px system-ui;background:#10151c;color:#eef2f7;margin:0}main{max-width:720px;margin:48px auto;padding:24px}label{display:block;margin-top:20px}input{box-sizing:border-box;width:100%;padding:12px;margin:6px 0;background:#1e2937;color:white;border:1px solid #526173;border-radius:6px}button{padding:12px 18px;border:0;border-radius:6px;margin:12px 8px 0 0;background:#3872c5;color:white}button:disabled{opacity:.42}#reject{background:#85463f}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1e2937;padding:18px;border-radius:8px}</style></head><body><main><h1>Change approval</h1><p>Review the exact AWS or Brilliant Directories operation. Approval executes it once; rejection makes no resource change.</p><label for="request">Request ID</label><input id="request" autocomplete="off"><label for="token">Owner approval token (not the MCP token)</label><input id="token" type="password" autocomplete="off"><button id="inspect">Inspect request</button><pre id="output">No request loaded.</pre><fieldset id="classification" hidden><legend>Classify all effects of this BD change (live and deletion are automatic)</legend>'+categories.filter(k=>k!=='live').map(k=>'<label><input style="width:auto" type="checkbox" data-kind value="'+k+'"> '+k+'</label>').join('')+'<label><input style="width:auto" type="checkbox" id="classified"> I have reviewed and selected all applicable effects.</label></fieldset><button id="approve" disabled>Approve and execute</button><button id="reject" disabled>Reject</button></main><script>'+script+'</script></body></html>';
+const page='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Change approval</title><style>body{font:16px system-ui;background:#10151c;color:#eef2f7;margin:0}main{max-width:720px;margin:48px auto;padding:24px}label{display:block;margin-top:20px}input{box-sizing:border-box;width:100%;padding:12px;margin:6px 0;background:#1e2937;color:white;border:1px solid #526173;border-radius:6px}button{padding:12px 18px;border:0;border-radius:6px;margin:12px 8px 0 0;background:#3872c5;color:white}button:disabled{opacity:.42}#reject{background:#85463f}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1e2937;padding:18px;border-radius:8px}</style></head><body><main><h1>Change approval</h1><p>Review the exact AWS operation. Approval executes it once; rejection makes no resource change.</p><label for="request">Request ID</label><input id="request" autocomplete="off"><label for="token">Owner approval token (not the MCP token)</label><input id="token" type="password" autocomplete="off"><button id="inspect">Inspect request</button><pre id="output">No request loaded.</pre><button id="approve" disabled>Approve and execute</button><button id="reject" disabled>Reject</button></main><script>'+script+'</script></body></html>';
