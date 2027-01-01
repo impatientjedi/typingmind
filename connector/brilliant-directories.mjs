@@ -4,6 +4,7 @@ import {bdService,bdEnabled,bdApprovalIdValid} from './bd-approval.mjs';
 import {s3Ledger} from './aws-approval.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { parseRequest } from './aws-gateway.mjs';
+import {inspectTool,inspectPlan,inspectPage,InspectError} from './bd-inspect.mjs';
 
 const origin = 'https://typingmind-standalone.vercel.app';
 export const bdDestinations = new Set(['https://brilliantmcp.com','https://brilliantmcp.com/']);
@@ -107,7 +108,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
       return rpc(id,{protocolVersion:protocols.has(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'typingmind-brilliant-directories',version:'2.0.0'}});
     }
     if(method==='ping')return rpc(id,{});
-    if(method==='tools/list')return rpc(id,{tools:[...catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}})),...(bdEnabled(env)?[...bdGroupTools,bdSchemaTool,bdStatusTool]:[])]});
+    if(method==='tools/list')return rpc(id,{tools:[...catalog.map(({name,description,inputSchema})=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}})),...(bdEnabled(env)?[...bdGroupTools,bdSchemaTool,bdStatusTool,inspectTool]:[])]});
     if(method!=='tools/call')return invalid(id,-32601,'Method not allowed.');
     if(bdEnabled(env)){
       const a=params?.arguments;
@@ -118,6 +119,12 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
           const op=bdOperation(a.operation);
           if(!op)return argumentError(id,'Unknown operation. Use the operation list in the matching bd_api_<resource> tool.');
           return respond(op);
+        }
+        if(params?.name===inspectTool.name){
+          let plan;try{plan=inspectPlan(site,a);}catch(error){return argumentError(id,error instanceof TypeError?error.message:'Invalid bd_inspect_page arguments.');}
+          // Same ordinary-read Enforcer check as other non-export reads. The API key is never sent to the public page.
+          await gate(readGate('bd',new URL(site).hostname,inspectTool.name,[]));
+          try{return respond(await inspectPage(plan,send,req.signal,key));}catch(error){if(error instanceof InspectError)return resultError(id,error.message,'BD_INSPECT');throw error;}
         }
         if(params?.name===bdStatusTool.name){
           if(!object(a)||Object.keys(a).length!==1||!Object.hasOwn(a,'id')||!bdApprovalIdValid(a.id))return argumentError(id,'bd_change_status requires exactly one argument: the approval request id (UUID) returned by the connector. Use the same verified directory.');
@@ -138,7 +145,7 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
         }
       }catch(error){return diagnostic(id,error,'Brilliant Directories proposal or status unavailable. No unapproved mutation was performed.');}
     }
-    if(!bdEnabled(env)&&(params?.name===bdSchemaTool.name||params?.name===bdStatusTool.name||bdGroupTools.some(t=>t.name===params?.name)))return resultError(id,'The approval-enabled REST catalog is unavailable on this connector. Check tools/list and the configured connector. No directory operation or approval request was made.','BD_TOOL_UNAVAILABLE');
+    if(!bdEnabled(env)&&(params?.name===inspectTool.name||params?.name===bdSchemaTool.name||params?.name===bdStatusTool.name||bdGroupTools.some(t=>t.name===params?.name)))return resultError(id,'The approval-enabled REST catalog is unavailable on this connector. Check tools/list and the configured connector. No directory operation or approval request was made.','BD_TOOL_UNAVAILABLE');
     const tool=catalog.find(t=>t.name===params?.name);
     const args=params?.arguments??{};
     if(!tool)return resultError(id,'Unknown BD tool. Select a tool advertised by tools/list. No directory operation or approval request was made.','BD_UNKNOWN_TOOL');
@@ -181,4 +188,3 @@ export function createBDHandler(env=process.env, send=fetch, makeLedger=s3Ledger
     }catch(error){return diagnostic(id,error,'Directory read unavailable or invalid. No changes were made.');}
   };
 }
-
