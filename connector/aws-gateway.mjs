@@ -34,7 +34,18 @@ function auth(req,env) {
 export async function parseRequest(req) {
   if(!req.body || Number(req.headers.get('content-length'))>65536) throw Error();
   const chunks=[]; let size=0;
-  for await(const chunk of req.body){size+=chunk.byteLength;if(size>65536)throw Error();chunks.push(chunk);}
+  // Routing reads a clone. Awaiting automatic cancellation on an early exit
+  // can wait forever for the original branch that the router has not read.
+  try{
+    for await(const chunk of req.body.values({preventCancel:true})){
+      size+=chunk.byteLength;
+      if(size>65536)throw Error();
+      chunks.push(chunk);
+    }
+  }catch(error){
+    void req.body.cancel().catch(()=>{});
+    throw error;
+  }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 function validArgs(schema,args) {

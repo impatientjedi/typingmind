@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createRouter} from '../connector/router.mjs';
 import {hubDestination} from '../connector/control-hub.mjs';
 
-test('private /mcp-connect routes only the exact Hub URL and keeps the original request limit',async()=>{
+test('private /mcp-connect routes only the exact Hub URL and keeps the original request limit',{timeout:5000},async()=>{
   const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'private-fixture-'.repeat(3),CHUNNEL_MCP_TOKEN:'upstream-fixture-'.repeat(3)};
   let sent=0;
   const route=createRouter('connect',env,async (url,init)=>{
