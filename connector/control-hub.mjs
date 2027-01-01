@@ -2,7 +2,7 @@ import {timingSafeEqual} from 'node:crypto';
 
 // This URL is both the selector in TypingMind and the only upstream destination.
 // The browser authenticates to the private connector, never directly to the Hub.
-export const hubDestination='https://control-hub-two.vercel.app/api/mcp/chunnel';
+export const hubDestination='https://controlhub.dns137.com/api/mcp/control-hub';
 const origin='https://typingmind-standalone.vercel.app';
 const writes=new Set(['create_review_pr','create_branch','push_files','create_or_update_file','create_pull_request']);
 const tools=new Set([
@@ -92,9 +92,9 @@ export async function connectHub(req,envelope,env,send=fetch){
   if(!authenticated(req,env.MCP_AUTH_TOKEN))return fail(401,'Invalid connector token.');
   if(req.method!=='POST'||!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||''))
     return fail(400,'Use a JSON POST.');
-  const token=env.CHUNNEL_MCP_TOKEN;
+  const token=env.CONTROL_HUB_MCP_TOKEN;
   if(typeof token!=='string'||!/^[\x21-\x7e]{32,}$/.test(token)||
-    [env.MCP_AUTH_TOKEN,env.CONNECTOR_ENFORCER_TOKEN,env.MCP_APPROVAL_OWNER_TOKEN,env.MCP_GITHUB_TOKEN].includes(token))
+    [env.CHUNNEL_MCP_TOKEN,env.MCP_AUTH_TOKEN,env.CONNECTOR_ENFORCER_TOKEN,env.MCP_APPROVAL_OWNER_TOKEN,env.MCP_GITHUB_TOKEN].includes(token))
     return fail(503,'Configure a separate server-side Control Hub MCP credential.');
   let rpc;
   try{rpc=command(envelope);}catch{return fail(400,'Unsupported Control Hub request.');}
