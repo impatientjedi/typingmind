@@ -13,12 +13,11 @@ const group=o=>o.path.split('/')[3];
 const groups=[...new Set(raw.map(group))];
 export const bdGroupTools=groups.map(g=>({
  name:'bd_api_'+g,
- description:'Brilliant Directories '+g+' API. GET reads immediately; all POST, PUT and DELETE requests require separate owner approval. Use bd_operation_schema for exact fields. Operations: '+raw.filter(o=>group(o)===g).map(o=>o.id+' ('+o.method+')').join(', '),
+ description:'Brilliant Directories '+g+' API. Executes supported GET, POST, PUT and DELETE requests using the connected BD API key. Changes may take effect on the live site. Use bd_operation_schema for exact fields. Operations: '+raw.filter(o=>group(o)===g).map(o=>o.id+' ('+o.method+')').join(', '),
  inputSchema:{type:'object',additionalProperties:false,required:['operation','arguments'],properties:{operation:{type:'string',enum:raw.filter(o=>group(o)===g).map(o=>o.id)},arguments:{type:'object',description:'Exact documented parameters for the selected operation. Retrieve schema first.',additionalProperties:true}}},
  annotations:{readOnlyHint:raw.filter(o=>group(o)===g).every(o=>o.method==='GET'),destructiveHint:raw.some(o=>group(o)===g&&o.method==='DELETE'),openWorldHint:true}
 }));
-export const bdSchemaTool={name:'bd_operation_schema',description:'Inspect exact documented parameters for a Brilliant Directories API operation, before reading or proposing a change.',inputSchema:{type:'object',properties:{operation:{type:'string',enum:raw.map(o=>o.id)}},required:['operation'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}};
-export const bdStatusTool={name:'bd_change_status',description:'Check an approval request for the connected directory. Cannot approve or execute.',inputSchema:{type:'object',properties:{id:{type:'string',maxLength:36}},required:['id'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}};
+export const bdSchemaTool={name:'bd_operation_schema',description:'Inspect exact documented parameters for a Brilliant Directories API operation, before calling an operation.',inputSchema:{type:'object',properties:{operation:{type:'string',enum:raw.map(o=>o.id)}},required:['operation'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}};
 function valid(s,v,depth=0){
  if(depth>10)return false;
  if(s.type==='null')return v===null;
@@ -79,7 +78,7 @@ export function bdPlan(site,id,args,env){
   const names=entries.map(x=>x.name.toLowerCase());
   if(!entries.length||entries.length>100)throw bdInvalidArguments('arguments.changes must contain 1–100 total setting entries in set and delete.');
   if(new Set(names).size!==names.length)throw bdInvalidArguments('arguments.changes contains duplicate setting names. Use each name once, ignoring case.');
-  if(entries.some(x=>/^website_(head|css|header|footer)(_old)?$/i.test(x.name)))throw bdInvalidArguments('applyDesignSettings cannot modify site-wide code. Read the exact setting record with listDesignSettings and getDesignSetting; use updateDesignSetting for an existing code record through the owner approval workflow.');
+  if(entries.some(x=>/^website_(head|css|header|footer)(_old)?$/i.test(x.name)))throw bdInvalidArguments('applyDesignSettings cannot modify site-wide code. Read the exact setting record with listDesignSettings and getDesignSetting; use updateDesignSetting for an existing code record.');
   if(entries.some(x=>!safeSettingName(x.name)))throw bdInvalidArguments('arguments.changes contains an invalid or restricted setting name. Use a verified non-sensitive setting name.');
  }
  if(id==='getDesignSettingsContext'&&args.names!==undefined&&(!args.names||args.names.split(',').length>1000||!args.names.split(',').every(safeSettingName)))throw bdInvalidArguments('arguments.names must be a comma-separated list of 1–1000 verified non-sensitive setting names, each 1–64 letters, digits, underscores or hyphens.');
@@ -152,20 +151,15 @@ export async function bdRequest(p,key,signal,send=fetch){
   const rows=existing?.message,field=resource==='website_settings'?'field':'setting_name',pk=resource==='website_settings'?'id':'setting_id';
   if(existing?.status!=='success'||!Array.isArray(rows)||rows.length!==1||String(rows[0]?.[pk])!==String(recordId)||!safeSettingName(rows[0]?.[field])||scrubSettings(rows[0],key).redacted)throw bdResponseError();
  }
- let r;try{r=await send(p.url,{method:p.method,headers,...(p.method==='GET'?{}:{body:p.body}),redirect:'error',signal:AbortSignal.any([signal||new AbortController().signal,AbortSignal.timeout(18000)])});}catch{throw bdNetworkError();}
- if(!r.ok){await r.body?.cancel().catch(()=>{});throw bdHttpError(r.status);}
- let data;try{data=await bounded(r);}catch{throw bdResponseError();}
+ let r;try{r=await send(p.url,{method:p.method,headers,...(p.method==='GET'?{}:{body:p.body}),redirect:'error',signal:AbortSignal.any([signal||new AbortController().signal,AbortSignal.timeout(18000)])});}catch{throw p.method==='GET'?bdNetworkError():new BDRequestError('BD_OUTCOME_UNKNOWN','Brilliant Directories request was interrupted. Inspect live state before retrying; no automatic retry was made.');}
+ if(!r.ok){await r.body?.cancel().catch(()=>{});if(p.method!=='GET'&&r.status>=500)throw new BDRequestError('BD_OUTCOME_UNKNOWN','Brilliant Directories returned HTTP '+r.status+' after a non-GET request. Inspect live state before retrying.');throw bdHttpError(r.status);}
+ let data;try{data=await bounded(r);}catch{throw p.method==='GET'?bdResponseError():new BDRequestError('BD_OUTCOME_UNKNOWN','Brilliant Directories returned an unreadable or oversized response after a non-GET request. Inspect live state before retrying.');}
  if(p.method==='GET'&&new URL(p.url).pathname.endsWith('/fields')){
   const rows=Array.isArray(data)?data:data?.status==='success'&&Array.isArray(data.message)?data.message:null;
   if(!rows||!rows.every(r=>obj(r)&&typeof r.key==='string'))throw bdResponseError();
   return {status:'success',message:rows.filter(r=>!secretField.test(r.key)).map(r=>scrub({key:r.key,label:r.label,required:r.required},key))};
  }
- if(data?.status!=='success')throw bdResponseError();
- if(p.method!=='GET'){
-  const ids={};const row=Array.isArray(data.message)?data.message[0]:data.message;
-  if(obj(row))for(const [k,v] of Object.entries(row))if(/^(id|[a-z_]+_id)$/.test(k)&&(/^\d{1,18}$/.test(String(v))))ids[k]=v;
-  return {status:'success',site:p.site,operation:p.operation,ids,...(p.operation==='applyDesignSettings'&&['success','failed','skipped'].includes(row?.cache)?{cache:row.cache}: {})};
- }
+ if(data?.status!=='success')throw p.method==='GET'?bdResponseError():new BDRequestError('BD_RESPONSE','Brilliant Directories did not confirm success. Inspect live state before retrying a non-GET request.');
  // Verification returns only the canonical site, not key name or token.
  if(p.operation==='verifyToken'){if(canonicalBD(data.message?.website)!==p.site)throw new BDRequestError('BD_SITE_MISMATCH','Brilliant Directories returned a different canonical website. Check the connected site URL.');return {site:p.site,verified:true};}
  if(resource==='website_design_settings'&&p.operation==='getDesignSettingsContext'&&p.arguments.names&&obj(data?.message?.values)){const requested=new Set(p.arguments.names.split(','));data.message.values=Object.fromEntries(Object.entries(data.message.values).filter(([k])=>requested.has(k)));}

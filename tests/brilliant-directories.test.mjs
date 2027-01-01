@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBDHandler as originalBD} from '../connector/brilliant-directories.mjs';
-import {makeEnforcer} from '../connector/enforcer.mjs';
+import {createBDHandler} from '../connector/brilliant-directories.mjs';
 import {createRouter} from '../connector/router.mjs';
-const allowGate=async()=>{};
-const createBDHandler=(env,send,ledger)=>originalBD(env,send,ledger,allowGate);
 
 const host='https://typingmind-standalone.vercel.app';
 const env={VERCEL_ENV:'production',MCP_AUTH_TOKEN:'mock_private_connector_secret_12345',MCP_BD_SITES:'https://scooperfinder.com,https://second.example'};
@@ -12,10 +9,10 @@ const key='mock_bd_key_12345678901234567890';
 const call=(name,args={})=>({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
 const req=(rpc=call('bd_verify_connection'),{site='https://scooperfinder.com',apiKey=key,authorization='Bearer '+env.MCP_AUTH_TOKEN,origin=host,destination='https://brilliantmcp.com',method='POST'}={})=>new Request(host+'/mcp-connect',{method:'POST',headers:{authorization,origin,'content-type':'application/json'},body:JSON.stringify({url:destination,options:{method,headers:{'X-Api-Key':apiKey,'X-BD-Site-URL':site,Authorization:'must-not-forward'},body:JSON.stringify(rpc)}})});
 const mock=(value)=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
-test('BD route discovers exactly four read tools, without GitHub credentials',async()=>{
+test('BD route discovers the entire catalog without GitHub, Enforcer or approval credentials',async()=>{
  const r=await createRouter('connect',env)(req({jsonrpc:'2.0',id:1,method:'tools/list'}));
  const result=(await r.json()).result;
- assert.equal(result.tools.length,4); assert.ok(result.tools.every(t=>t.annotations.readOnlyHint));
+ assert.equal(result.tools.length,91); assert.ok(result.tools.some(t=>t.name==='bd_operation_schema')); assert.ok(result.tools.some(t=>t.name==='bd_api_user')); assert.ok(!result.tools.some(t=>t.name==='bd_change_status')); assert.ok(result.tools.slice(0,4).every(t=>t.annotations.readOnlyHint));
 });
 test('BD rejects wrong origin, credentials, unregistered URLs and preview deployments',async()=>{
  let n=0; const send=async()=>{n++;return mock({})};
@@ -34,7 +31,7 @@ test('each site has independently routed credentials; never forwards unrelated h
  const r=await handler(req(undefined,{site,apiKey}));assert.deepEqual(JSON.parse((await r.json()).result.content[0].text),{site,verified:true});
  }
 });
-test('BD blocks mutation and arbitrary parameters before network calls',async()=>{
+test('BD blocks undocumented tools and arbitrary parameters before network calls',async()=>{
  let n=0;const h=createBDHandler(env,async()=>{n++});
  for(const [c,code] of [[call('create_user'),'BD_UNKNOWN_TOOL'],[call('bd_list_members',{url:'https://evil.example'}),'BD_INVALID_ARGUMENTS'],[call('bd_list_members',{limit:100}),'BD_INVALID_ARGUMENTS'],[call('bd_verify_connection',{site:'https://second.example'}),'BD_INVALID_ARGUMENTS'],[call('bd_list_members',{page:'x&include_token=1'}),'BD_INVALID_ARGUMENTS']]){
   const r=await (await h(req(c))).json();
@@ -56,42 +53,33 @@ test('BD failures and mismatched site identity never return provider secrets',as
  }
 });
 
-test('ordinary BD reads reach API through the authenticated gate even without linked project; guarded calls stop before API or ledger',async()=>{
- const config={...env,CONNECTOR_ENFORCER_TOKEN:'Aa1!'+'x'.repeat(21),MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
- const checked=[],upstream=[];
- const gate=makeEnforcer(config,async(url,opts)=>{
-  assert.equal(url,'https://control-hub-two.vercel.app/api/mcp/connector-enforcer');
-  assert.equal(opts.headers.authorization,'Bearer '+config.CONNECTOR_ENFORCER_TOKEN);
-  const q=JSON.parse(opts.body);checked.push(q);
-  assert.equal(q.resource,'scooperfinder.com');
-  return q.phase==='read'&&q.categories.length===0?Response.json({allowed:true,decision:'allow'}):Response.json({allowed:false,reason:'unregistered_resource'},{status:403});
+test('ordinary and previously guarded BD reads and writes use only provider API key permissions',async()=>{
+ const upstream=[];
+ const h=createBDHandler(env,async(url,opts)=>{
+  upstream.push({url,method:opts.method});assert.ok(url.startsWith('https://scooperfinder.com/api/v2/'));
+  assert.equal(opts.headers['X-Api-Key'],key);
+  const msg=url.includes('/token/')?{website:'https://scooperfinder.com'}:url.includes('/user/get')?[{user_id:1,company:'synthetic fixture'}]:{website_id:59691};
+  return mock({status:'success',message:msg});
  });
- const h=originalBD(config,async(url,opts)=>{
-  upstream.push(url);assert.equal(opts.method,'GET');assert.equal(opts.headers['X-Api-Key'],key);
-  return mock({status:'success',message:url.includes('/token/')?{website:'https://scooperfinder.com'}:{website_id:59691}});
- },()=>({async create(){assert.fail('guarded proposal cannot be persisted')}}),gate);
- for(const c of [call('bd_verify_connection'),call('bd_api_token',{operation:'verifyToken',arguments:{}}),call('bd_api_site_info',{operation:'getSiteInfo',arguments:{}})]){
+ for(const c of [call('bd_verify_connection'),call('bd_api_token',{operation:'verifyToken',arguments:{}}),call('bd_api_site_info',{operation:'getSiteInfo',arguments:{}}),call('bd_list_members'),call('bd_api_user',{operation:'getUser',arguments:{user_id:1}}),call('bd_api_user',{operation:'updateUser',arguments:{user_id:1,company:'synthetic fixture'}})]){
   const r=await (await h(req(c))).json();assert.ok(!r.result?.isError,JSON.stringify(r));assert.ok(r.result);
  }
- for(const c of [call('bd_list_members'),call('bd_api_user',{operation:'getUser',arguments:{user_id:1}}),call('bd_api_user',{operation:'updateUser',arguments:{user_id:1,company:'synthetic fixture'}})]){
-  const r=await (await h(req(c))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,/ENFORCER_SCOPE/);
- }
- assert.equal(upstream.length,3);assert.deepEqual(checked.map(q=>q.categories),[[],[],[],['export'],['export'],['live']]);
+ assert.equal(upstream.length,6);assert.equal(upstream.at(-1).method,'PUT');
 });
 test('provider HTTP diagnostics on convenience and grouped reads never expose upstream bodies or keys',async()=>{
- const config={...env,MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
+ const config=env;
  for(const request of [call('bd_verify_connection'),call('bd_api_token',{operation:'verifyToken',arguments:{}})]){
   for(const [status,code] of [[401,'BD_AUTH'],[403,'BD_PERMISSION'],[429,'BD_RATE_LIMIT'],[503,'BD_UNAVAILABLE'],[400,'BD_HTTP']]){
-   const h=originalBD(config,async()=>new Response(key,{status}),undefined,allowGate);
+   const h=createBDHandler(config,async()=>new Response(key,{status}));
    const r=await (await h(req(request))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,new RegExp(code));assert.ok(!JSON.stringify(r).includes(key));
   }
  }
 });
 
-const restConfig={...env,MCP_APPROVAL_OWNER_TOKEN:'b'.repeat(64),MCP_BD_CHANGES_ENABLED:'true'};
+const restConfig=env;
 const groupCall=(operation,args,group='website_design_settings')=>call('bd_api_'+group,{operation,arguments:args});
-test('invalid ScooperFinder design filters are MCP tool results with the exact correction, without calling Enforcer or BD',async()=>{
- const h=originalBD(restConfig,async()=>assert.fail('BD must not be called'),()=>assert.fail('ledger must not be opened'),async()=>assert.fail('invalid request must not call Enforcer'));
+test('invalid ScooperFinder design filters are MCP tool results with the exact correction, without calling BD',async()=>{
+ const h=createBDHandler(restConfig,async()=>assert.fail('BD must not be called'));
  for(const setting of ['website_footer','website_css']){
   const response=await h(req(groupCall('listDesignSettings',{property:'name',property_value:setting,limit:5})));
   const r=await response.json();
@@ -100,26 +88,26 @@ test('invalid ScooperFinder design filters are MCP tool results with the exact c
   assert.match(r.result.content[0].text,/BD_INVALID_ARGUMENTS/);
   assert.match(r.result.content[0].text,/property: "setting_name"/);
   assert.match(r.result.content[0].text,/property_logic: "eq"/);
-  assert.match(r.result.content[0].text,/No directory operation or approval request was made/);
+  assert.match(r.result.content[0].text,/No directory operation was made/);
   assert.ok(!JSON.stringify(r).includes(key));
  }
 });
-test('schema explains lookup field and corrected read reaches the same existing gate and REST URL',async()=>{
- let gates=0,calls=0;
- const h=originalBD(restConfig,async(url,opt)=>{
+test('schema explains lookup field and corrected read reaches the expected REST URL',async()=>{
+ let calls=0;
+ const h=createBDHandler(restConfig,async(url,opt)=>{
   calls++;assert.equal(opt.method,'GET');const u=new URL(url);
   assert.equal(u.pathname,'/api/v2/website_design_settings/get');assert.equal(u.searchParams.get('property'),'setting_name');
   assert.equal(u.searchParams.get('property_value'),'website_css');assert.equal(u.searchParams.get('property_logic'),'eq');assert.equal(u.searchParams.get('limit'),'5');
   return mock({status:'success',message:[{setting_id:1,setting_name:'website_css',setting_value:'.fixture {}'}]});
- },()=>assert.fail('read must not open ledger'),async q=>{gates++;assert.equal(q.phase,'read');assert.deepEqual(q.categories,[])});
+ });
  const schema=await (await h(req(call('bd_operation_schema',{operation:'listDesignSettings'})))).json();
  assert.match(JSON.parse(schema.result.content[0].text).params.property.description,/setting_name/);
  const r=await (await h(req(groupCall('listDesignSettings',{property:'setting_name',property_value:'website_css',property_logic:'eq',limit:5})))).json();
  assert.equal(r.result.isError,undefined);assert.equal(JSON.parse(r.result.content[0].text).message[0].setting_id,1);
- assert.equal(gates,1);assert.equal(calls,1);
+ assert.equal(calls,1);
 });
-test('malformed known tool arguments give field-specific guidance without echoing data or reaching guard or ledger',async()=>{
- const h=originalBD(restConfig,async()=>assert.fail('must not call BD'),()=>assert.fail('must not call ledger'),async()=>assert.fail('must not call Enforcer'));
+test('malformed known tool arguments give field-specific guidance without echoing data or reaching provider',async()=>{
+ const h=createBDHandler(restConfig,async()=>assert.fail('must not call BD'));
  const sensitive='synthetic-private-input';
  for(const [c,expected] of [
   [groupCall('getDesignSetting',{}),/Missing required argument arguments.setting_id/],
@@ -139,7 +127,6 @@ test('malformed known tool arguments give field-specific guidance without echoin
   [call('bd_api_website_design_settings',{operation:'listDesignSettings',unexpected:{}}),/Supply exactly operation/],
   [call('bd_operation_schema',{operation:sensitive}),/Unknown operation/],
   [call('bd_operation_schema',{extra:sensitive}),/requires exactly one string argument/],
-  [call('bd_change_status',{id:sensitive}),/approval request id \(UUID\)/],
   [call('bd_list_members',{limit:sensitive}),/limit must be an integer from 1 to 25/],
   [call('bd_list_members',{page:sensitive+'&token=1'}),/opaque next_page cursor/]
  ]){
@@ -149,9 +136,9 @@ test('malformed known tool arguments give field-specific guidance without echoin
   assert.ok(!t.includes(sensitive)&&!t.includes(key),t);
  }
 });
-test('disabled catalog and unknown tools are actionable tool errors but protocol failures retain RPC envelope',async()=>{
- const h=originalBD(env,async()=>assert.fail(),()=>assert.fail(),async()=>assert.fail());
- for(const [c,code] of [[groupCall('listDesignSettings',{}),'BD_TOOL_UNAVAILABLE'],[call('bd_operation_schema'),'BD_TOOL_UNAVAILABLE'],[call('approve'),'BD_UNKNOWN_TOOL']]){
+test('retired status and unknown tools are actionable tool errors but protocol failures retain RPC envelope',async()=>{
+ const h=createBDHandler(env,async()=>assert.fail());
+ for(const [c,code] of [[call('bd_change_status',{id:'legacy'}),'BD_UNKNOWN_TOOL'],[call('bd_operation_schema'),'BD_INVALID_ARGUMENTS'],[call('approve'),'BD_UNKNOWN_TOOL']]){
   const r=await (await h(req(c))).json();assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,new RegExp(code));assert.equal(r.error,undefined);
  }
  for(const [c,code] of [[{jsonrpc:'2.0',id:1,method:'unknown'},-32601],[{jsonrpc:'2.0',id:1,method:'initialize',params:{}},-32602]]){

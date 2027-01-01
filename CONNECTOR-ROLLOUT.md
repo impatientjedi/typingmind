@@ -1,5 +1,7 @@
 # Consolidated connector review and rollout
 
+Historical rollout notes for the earlier consolidated PR. The current BD connector uses native API-key permission checks instead of the prior BD approval flow; see [BRILLIANT-DIRECTORIES-MCP.md](BRILLIANT-DIRECTORIES-MCP.md). AWS and GitHub protections described here remain in place.
+
 ## Review scope
 This PR includes the exact connector history from original PRs #2, #3 and #4, with only repository verification setup added. It targets `main`. The former production connector branch `review/reusable-aws-mcp` must not be deleted; it continues to serve the current deployment until the owner makes a separately approved production branch change. No live environments, access grants or Enforcer policy rules are modified here.
 

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import baseline from '../connector/bd-rest-catalog.json' with {type:'json'};
 import {bdOperations,bdGroupTools,bdPlan,bdRequest,bdOperation} from '../connector/bd-rest.mjs';
 import {bdReferenceModels} from '../connector/bd-reference.mjs';
-import {bdGate,bdReadKinds} from '../connector/enforcer.mjs';
 const site='https://fixture.example',env={MCP_BD_SITES:site},key='synthetic-fixture-key';
 const plan=(id,args={})=>bdPlan(site,id,args,env);
 const response=message=>Response.json({status:'success',message});
@@ -23,7 +22,6 @@ test('all original operations and every non-excluded reference route are exposed
 });
 test('design reads support context, exact names, filters and documented bare field arrays',async()=>{
  const p=plan('getDesignSettingsContext',{names:'website_css,website_footer'});
- assert.deepEqual(bdReadKinds(p),[]);assert.deepEqual(bdReadKinds(plan('getDesignSettingsContext')),['export']);
  const r=await bdRequest(p,key,undefined,async(u,o)=>{
   assert.equal(new URL(u).searchParams.get('names'),'website_css,website_footer');assert.equal(o.method,'GET');
   return response({values:{website_css:'.saved {}',website_footer:'footer',unrequested:'hidden',recaptcha_secret_key:'hidden'},layouts_active:false});
@@ -35,11 +33,10 @@ test('design reads support context, exact names, filters and documented bare fie
  const filters=plan('listDesignSettings',{property:['setting_name','layout_group'],property_value:['website_css','default_layout'],property_logic:['eq','eq']});
  assert.deepEqual(new URL(filters.url).searchParams.getAll('property[]'),['setting_name','layout_group']);
 });
-test('design apply form JSON requires expected values, refuses sitewide code, deletion classified',()=>{
+test('design apply form JSON requires expected values, refuses sitewide code',()=>{
  const changes={set:[{name:'custom_1',value:'#fff',expect:'#eee'}],delete:[{name:'custom_2',expect:'old'}],refresh:true};
  const p=plan('applyDesignSettings',{changes});assert.equal(p.method,'POST');
  assert.deepEqual(JSON.parse(new URLSearchParams(p.body).get('changes')),changes);
- assert.deepEqual(bdGate(p,'propose','id','hash').categories,['live','settings','delete']);
  assert.throws(()=>plan('applyDesignSettings',{changes:{set:[{name:'website_css',value:'.saved{}',expect:''}]}}));
  assert.throws(()=>plan('applyDesignSettings',{changes:{set:[{name:'custom_1',value:'x'}]}}));
  assert.throws(()=>plan('applyDesignSettings',{changes:{set:[{name:'custom_1',value:'x',expect:null},{name:'CUSTOM_1',value:'y',expect:null}]}}));
