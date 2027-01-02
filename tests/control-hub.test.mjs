@@ -20,7 +20,7 @@ test('initialize, notice, ping and discovery use a fixed, credential-isolated Hu
   const send=async(url,init)=>{
     sent.push({url,init});
     const rpc=JSON.parse(init.body);
-    if(rpc.method==='tools/list')return reply(rpc.id,{tools:['get_repository_access','prepare_claude_task','get_repository','merge','create_review_pr','list_master_skills','create_issue','list_supabase_tables'].map(name=>({name}))});
+    if(rpc.method==='tools/list')return reply(rpc.id,{tools:['get_repository_access','prepare_claude_task','get_repository','merge','create_review_pr','list_master_skills','create_branch','push_files','create_or_update_file','create_pull_request','create_issue','list_supabase_tables'].map(name=>({name}))});
     return reply(rpc.id,{});
   };
   assert.equal((await request({method:'initialize',params:{protocolVersion:'2025-06-18'}},send)).status,200);
@@ -49,9 +49,9 @@ test('reject wrong host, credential reuse, missing auth, unsupported methods and
     {env:{CONTROL_HUB_MCP_TOKEN:env.MCP_AUTH_TOKEN}},{env:{CONNECTOR_ENFORCER_TOKEN:env.CONTROL_HUB_MCP_TOKEN}},
     {envelope:{url:hubDestination+'?alternate=1'}},{envelope:{options:{method:'GET'}}}
   ])assert.ok((await request(proposal,send,options)).status>=400);
-  for(const rpc of [call('merge'),call('prepare_claude_task'),call('create_issue'),call('create_branch',{repo:'../wrong'}),{method:'resources/read'},{method:'tools/list',id:null}])
+  for(const rpc of [call('merge'),call('prepare_claude_task'),call('create_issue'),call('create_review_pr',{repo:'../wrong'}),call('create_review_pr',{repo,direct:true}),call('create_branch'),call('push_files'),call('create_or_update_file'),call('create_pull_request'),{method:'resources/read'},{method:'tools/list',id:null}])
     assert.equal((await request(rpc,send)).status,400);
-  assert.equal((await request(call('push_files',{repo,files:['x'.repeat(33000)]}),send)).status,413);
+  assert.equal((await request(call('create_review_pr',{repo,files:['x'.repeat(33000)]}),send)).status,413);
   assert.equal(calls,0);
 });
 test('Niche Scout discovery reads app-v1 without a write',async()=>{
@@ -68,10 +68,10 @@ test('Niche Scout discovery reads app-v1 without a write',async()=>{
   }
 });
 test('every write checks fresh access and fails closed for disabled, paused or mismatched scope',async()=>{
-  for(const op of ['create_review_pr','create_branch','push_files','create_or_update_file','create_pull_request']){
-    for(const scope of [{paused:true},{read:false},{write:false},{repo:'impatientjedi/other'},{review_mode:'disabled'},{review_mode:'owner_confirmation'}]){
+  for(const op of ['create_review_pr']){
+    for(const scope of [{paused:true},{read:false},{write:false},{repo:'impatientjedi/other'},{review_mode:'disabled'}]){
       const sent=[];
-      const response=await request(call(op,{repo,direct:true}),async(_,init)=>{
+      const response=await request(call(op,{repo}),async(_,init)=>{
         const rpc=JSON.parse(init.body);
         sent.push(rpc.params.name);
         return reply(rpc.id,content({...ok,...scope}));
@@ -105,4 +105,12 @@ test('malformed or unavailable scope evidence never reaches mutation or exposes 
     assert.equal(count,1);assert.ok(response.status>=400);
     assert.ok(!(await response.text()).includes(env.CONTROL_HUB_MCP_TOKEN));
   }
+});
+
+test('owner-confirmation proposal stays available and direct execution is rejected locally',async()=>{
+  const sent=[];
+  const send=async(_,init)=>{const rpc=JSON.parse(init.body);sent.push(rpc.params.name);return reply(rpc.id,content(rpc.params.name==='get_repository_access'?{...ok,review_mode:'owner_confirmation'}:{status:'awaiting_owner_review'}));};
+  assert.equal((await request(proposal,send)).status,200);
+  assert.equal((await request(call('create_review_pr',{repo,direct:true}),send)).status,400);
+  assert.deepEqual(sent,['get_repository_access','create_review_pr']);
 });
