@@ -4,7 +4,8 @@ import {timingSafeEqual} from 'node:crypto';
 // The browser authenticates to the private connector, never directly to the Hub.
 export const hubDestination='https://controlhub.dns137.com/api/mcp/control-hub';
 const origin='https://typingmind-standalone.vercel.app';
-const writes=new Set(['create_review_pr','create_branch','push_files','create_or_update_file','create_pull_request']);
+// Routine development uses GitHub Direct. Only an owner proposal stays on Hub.
+const writes=new Set(['create_review_pr']);
 const tools=new Set([
   'get_repository_access','get_repository','list_open_pull_requests',
   'list_master_skills','read_master_skill','get_pr_verification',
@@ -38,6 +39,7 @@ function command(envelope){
   }else if(method==='tools/call'){
     const name=rpc.params?.name,args=rpc.params?.arguments??{};
     if(!tools.has(name)||!object(args))throw Error();
+    if(writes.has(name)&&args.direct!==undefined&&args.direct!==false)throw Error();
     if(writes.has(name)&&!(typeof args.repo==='string'&&/^impatientjedi\/[a-z0-9_-][a-z0-9_.-]{0,99}$/.test(args.repo)))throw Error();
     params={name,arguments:args};
   }else if(method!=='tools/list'&&method!=='ping')throw Error();
@@ -73,7 +75,11 @@ async function exchange(send,token,rpc,signal){
   const result=data.result;
   if(!object(result))throw Error();
   if(rpc.method==='tools/list'){
-    const available=result.tools.filter(t=>tools.has(t?.name));
+    const available=result.tools.filter(t=>tools.has(t?.name)).map(t=>{
+      if(t.name!=='create_review_pr')return t;
+      const {direct,...properties}=t.inputSchema?.properties??{};
+      return {...t,description:'Submit a governed owner proposal only. Ordinary development uses GitHub Direct; never use this tool to replace missing token access.',inputSchema:{...t.inputSchema,properties}};
+    });
     if(!available.some(t=>t.name==='get_repository_access'))throw Error();
     return {jsonrpc:'2.0',id:rpc.id,result:{tools:available}};
   }
